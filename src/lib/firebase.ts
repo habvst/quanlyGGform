@@ -34,8 +34,41 @@ provider.addScope('https://www.googleapis.com/auth/spreadsheets');
 provider.addScope('https://www.googleapis.com/auth/forms.body');
 provider.addScope('https://www.googleapis.com/auth/forms.responses.readonly');
 
+const TOKEN_STORAGE_KEY = 'medform_access_token';
+const TOKEN_EXPIRY_STORAGE_KEY = 'medform_access_token_expires_at';
+// Google OAuth access tokens expire in 60 minutes; refresh/re-auth after 50 minutes
+const TOKEN_TTL_MS = 50 * 60 * 1000;
+
 let isSigningIn = false;
-let cachedAccessToken: string | null = typeof window !== 'undefined' ? localStorage.getItem('medform_access_token') : null;
+
+const readValidTokenFromStorage = (): string | null => {
+  if (typeof window === 'undefined') return null;
+  const token = localStorage.getItem(TOKEN_STORAGE_KEY);
+  const expiresAtRaw = localStorage.getItem(TOKEN_EXPIRY_STORAGE_KEY);
+  if (!token || !expiresAtRaw) {
+    // Legacy or missing expiry metadata -> treat as expired so user refreshes cleanly
+    localStorage.removeItem(TOKEN_STORAGE_KEY);
+    localStorage.removeItem(TOKEN_EXPIRY_STORAGE_KEY);
+    return null;
+  }
+  const expiresAt = Number(expiresAtRaw);
+  if (!Number.isFinite(expiresAt) || Date.now() >= expiresAt) {
+    localStorage.removeItem(TOKEN_STORAGE_KEY);
+    localStorage.removeItem(TOKEN_EXPIRY_STORAGE_KEY);
+    return null;
+  }
+  return token;
+};
+
+let cachedAccessToken: string | null = readValidTokenFromStorage();
+
+export const clearAccessToken = () => {
+  cachedAccessToken = null;
+  if (typeof window !== 'undefined') {
+    localStorage.removeItem(TOKEN_STORAGE_KEY);
+    localStorage.removeItem(TOKEN_EXPIRY_STORAGE_KEY);
+  }
+};
 
 // Initialize auth state listener
 export const initAuth = (
@@ -44,20 +77,16 @@ export const initAuth = (
 ) => {
   return onAuthStateChanged(auth, async (user: User | null) => {
     if (user) {
-      if (cachedAccessToken) {
-        if (onAuthSuccess) onAuthSuccess(user, cachedAccessToken);
-      } else if (!isSigningIn) {
-        // Attempt to restore token or prompt login if not caching
-        cachedAccessToken = typeof window !== 'undefined' ? localStorage.getItem('medform_access_token') : null;
-        if (cachedAccessToken) {
-          if (onAuthSuccess) onAuthSuccess(user, cachedAccessToken);
-        } else {
-          if (onAuthFailure) onAuthFailure();
-        }
+      if (isSigningIn) return;
+      const validToken = readValidTokenFromStorage();
+      cachedAccessToken = validToken;
+      if (validToken) {
+        if (onAuthSuccess) onAuthSuccess(user, validToken);
+      } else {
+        if (onAuthFailure) onAuthFailure();
       }
     } else {
-      cachedAccessToken = null;
-      if (typeof window !== 'undefined') localStorage.removeItem('medform_access_token');
+      clearAccessToken();
       if (onAuthFailure) onAuthFailure();
     }
   });
@@ -75,11 +104,12 @@ export const googleSignIn = async (): Promise<{ user: User; accessToken: string 
 
     cachedAccessToken = credential.accessToken;
     if (typeof window !== 'undefined') {
-      localStorage.setItem('medform_access_token', cachedAccessToken);
+      localStorage.setItem(TOKEN_STORAGE_KEY, cachedAccessToken);
+      localStorage.setItem(TOKEN_EXPIRY_STORAGE_KEY, String(Date.now() + TOKEN_TTL_MS));
     }
     return { user: result.user, accessToken: cachedAccessToken };
   } catch (error: any) {
-    console.error('Authentication Error:', error);
+    console.warn('Authentication Error:', error?.code || error?.message || error);
     throw error;
   } finally {
     isSigningIn = false;
@@ -88,14 +118,13 @@ export const googleSignIn = async (): Promise<{ user: User; accessToken: string 
 
 // Access the cached token
 export const getAccessToken = async (): Promise<string | null> => {
-  return cachedAccessToken;
+  const validToken = readValidTokenFromStorage();
+  cachedAccessToken = validToken;
+  return validToken;
 };
 
 // Sign out and wipe credentials
 export const logout = async () => {
   await signOut(auth);
-  cachedAccessToken = null;
-  if (typeof window !== 'undefined') {
-    localStorage.removeItem('medform_access_token');
-  }
+  clearAccessToken();
 };

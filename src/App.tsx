@@ -5,7 +5,7 @@
 
 import React, { useState, useEffect } from 'react';
 import { 
-  initAuth, googleSignIn, logout, getAccessToken 
+  initAuth, googleSignIn, logout, getAccessToken, clearAccessToken 
 } from './lib/firebase';
 import { 
   getDriveFolders, getFolderContents, getFormDetails, getFormResponses,
@@ -314,16 +314,19 @@ export default function App() {
           const folderList = await getDriveFolders(t);
           setFolders(folderList);
         } catch (err: any) {
-          console.error('Lỗi định cấu danh sách thư mục Drive:', err);
-          setAuthErrorMessage(err?.message || 'Không thể liên kết dữ liệu từ Google Drive.');
+          const errMsg = err?.message || 'Không thể liên kết dữ liệu từ Google Drive.';
+          if (errMsg.includes('TOKEN_EXPIRED')) {
+            console.warn('Phiên xác thực Google đã hết hạn, yêu cầu đăng nhập lại.');
+          } else {
+            console.error('Lỗi định cấu danh sách thư mục Drive:', err);
+          }
+          setAuthErrorMessage(errMsg);
           
           // Reset session safely so user sees the login guide and can re-authenticate
+          clearAccessToken();
           setUser(null);
           setToken(null);
           setNeedsAuth(true);
-          if (typeof window !== 'undefined') {
-            localStorage.removeItem('medform_access_token');
-          }
         }
       },
       () => {
@@ -373,15 +376,24 @@ export default function App() {
     try {
       const res = await googleSignIn();
       if (res) {
+        const folderList = await getDriveFolders(res.accessToken);
         setUser(res.user);
         setToken(res.accessToken);
-        setNeedsAuth(false);
-        const folderList = await getDriveFolders(res.accessToken);
         setFolders(folderList);
+        setNeedsAuth(false);
       }
     } catch (e: any) {
-      console.error('Đăng nhập thất bại:', e);
-      setAuthErrorMessage(e?.message || 'Có lỗi xảy ra trong quá trình đăng nhập và nạp dữ liệu từ Google.');
+      const errMsg = e?.message || 'Có lỗi xảy ra trong quá trình đăng nhập và nạp dữ liệu từ Google.';
+      if (errMsg.includes('TOKEN_EXPIRED') || e?.code === 'auth/popup-closed-by-user') {
+        console.warn('Đăng nhập chưa hoàn tất hoặc token hết hạn:', e?.code || errMsg);
+      } else {
+        console.error('Đăng nhập thất bại:', e);
+      }
+      clearAccessToken();
+      setUser(null);
+      setToken(null);
+      setNeedsAuth(true);
+      setAuthErrorMessage(errMsg);
     } finally {
       setIsLoadingAuth(false);
     }
@@ -568,9 +580,19 @@ export default function App() {
       }
       setIsFolderLoaded(true);
       setActiveTab('forms');
-    } catch (err) {
-      console.error('Lỗi khi liên kết thư mục:', err);
-      alert('Không thể kết nối thư mục này. Vui lòng xác nhận quyền và thử lại.');
+    } catch (err: any) {
+      const errMsg = err?.message || '';
+      if (errMsg.includes('TOKEN_EXPIRED') || errMsg.includes('401')) {
+        console.warn('Phiên Google OAuth hết hạn khi kết nối thư mục.');
+        clearAccessToken();
+        setUser(null);
+        setToken(null);
+        setNeedsAuth(true);
+        setAuthErrorMessage('TOKEN_EXPIRED: Phiên xác thực Google của bạn đã hết hạn. Vui lòng đăng nhập lại.');
+      } else {
+        console.error('Lỗi khi liên kết thư mục:', err);
+        alert('Không thể kết nối thư mục này. Vui lòng xác nhận quyền và thử lại.');
+      }
     } finally {
       setIsConnectingFolder(false);
     }
