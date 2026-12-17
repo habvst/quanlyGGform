@@ -304,56 +304,66 @@ export default function Dashboard({
             <p className="text-xs text-slate-400 mt-0.5">Phân bổ nguồn người đánh giá đóng góp ý kiến và khoa phòng</p>
           </div>
 
-          <div className="h-[180px] w-full mt-4 flex justify-center items-center">
-            <ResponsiveContainer width="100%" height="100%">
-              <PieChart>
-                <Pie
-                  data={domainData.length > 0 ? domainData : fallbackDomainData}
-                  cx="50%"
-                  cy="50%"
-                  innerRadius={52}
-                  outerRadius={75}
-                  paddingAngle={4}
-                  dataKey="value"
-                >
-                  {(domainData.length > 0 ? domainData : fallbackDomainData).map((entry, index) => (
-                    <Cell key={`cell-${index}`} fill={entry.color} />
-                  ))}
-                </Pie>
-                <Tooltip 
-                  contentStyle={{ borderRadius: '14px', border: '1px solid #e4e4e7', boxShadow: 'none' }}
-                  formatter={(value, name) => [`${value} phản hồi`, name]}
-                />
-              </PieChart>
-            </ResponsiveContainer>
-          </div>
+          {forms.length === 0 ? (
+            <div className="h-[220px] flex flex-col items-center justify-center text-center text-slate-400 px-4">
+              <Users className="h-8 w-8 text-slate-300 mb-2" />
+              <p className="text-xs font-semibold text-slate-500">Chưa có biểu mẫu nào trong thư mục</p>
+              <p className="text-[11px] text-slate-400 mt-1">Dữ liệu thống kê sẽ hiển thị khi thư mục có biểu mẫu và phản hồi.</p>
+            </div>
+          ) : (
+            <>
+              <div className="h-[180px] w-full mt-4 flex justify-center items-center">
+                <ResponsiveContainer width="100%" height="100%">
+                  <PieChart>
+                    <Pie
+                      data={domainData.length > 0 ? domainData : fallbackDomainData}
+                      cx="50%"
+                      cy="50%"
+                      innerRadius={52}
+                      outerRadius={75}
+                      paddingAngle={4}
+                      dataKey="value"
+                    >
+                      {(domainData.length > 0 ? domainData : fallbackDomainData).map((entry, index) => (
+                        <Cell key={`cell-${index}`} fill={entry.color} />
+                      ))}
+                    </Pie>
+                    <Tooltip 
+                      contentStyle={{ borderRadius: '14px', border: '1px solid #e4e4e7', boxShadow: 'none' }}
+                      formatter={(value, name) => [`${value} phản hồi`, name]}
+                    />
+                  </PieChart>
+                </ResponsiveContainer>
+              </div>
 
-          {/* Custom Legends với Hiển thị Số lượng và cấu trúc phần trăm (%) đầy đủ */}
-          <div className="space-y-2 mt-4 text-left text-[11px] font-medium text-slate-600 border-t border-slate-100 pt-3">
-            {(() => {
-              const activeList = domainData.length > 0 ? domainData : fallbackDomainData;
-              const currentTotal = activeList.reduce((sum, d) => sum + d.value, 0) || 1;
-              
-              return activeList.map((item, idx) => {
-                const pct = ((item.value / currentTotal) * 100).toFixed(1);
-                return (
-                  <div key={idx} className="flex items-center justify-between py-1 hover:bg-slate-50 rounded-lg px-1 transition-all">
-                    <span className="flex items-center space-x-1.5 min-w-0 flex-1">
-                      <span className="h-2 w-2 rounded-full shrink-0" style={{ backgroundColor: item.color }} />
-                      <span className="truncate font-sans font-semibold text-slate-800 text-[11px]" title={item.name}>
-                        {item.name}
-                      </span>
-                    </span>
-                    <span className="font-mono text-slate-500 font-extrabold shrink-0 flex items-center space-x-1 pl-2 text-[11px]">
-                      <span>{item.value}</span>
-                      <span className="text-slate-300 font-normal">|</span>
-                      <span className="text-teal-600 font-black">{pct}%</span>
-                    </span>
-                  </div>
-                );
-              });
-            })()}
-          </div>
+              {/* Custom Legends với Hiển thị Số lượng và cấu trúc phần trăm (%) đầy đủ */}
+              <div className="space-y-2 mt-4 text-left text-[11px] font-medium text-slate-600 border-t border-slate-100 pt-3">
+                {(() => {
+                  const activeList = domainData.length > 0 ? domainData : fallbackDomainData;
+                  const currentTotal = activeList.reduce((sum, d) => sum + d.value, 0) || 1;
+                  
+                  return activeList.map((item, idx) => {
+                    const pct = ((item.value / currentTotal) * 100).toFixed(1);
+                    return (
+                      <div key={idx} className="flex items-center justify-between py-1 hover:bg-slate-50 rounded-lg px-1 transition-all">
+                        <span className="flex items-center space-x-1.5 min-w-0 flex-1">
+                          <span className="h-2 w-2 rounded-full shrink-0" style={{ backgroundColor: item.color }} />
+                          <span className="truncate font-sans font-semibold text-slate-800 text-[11px]" title={item.name}>
+                            {item.name}
+                          </span>
+                        </span>
+                        <span className="font-mono text-slate-500 font-extrabold shrink-0 flex items-center space-x-1 pl-2 text-[11px]">
+                          <span>{item.value}</span>
+                          <span className="text-slate-300 font-normal">|</span>
+                          <span className="text-teal-600 font-black">{pct}%</span>
+                        </span>
+                      </div>
+                    );
+                  });
+                })()}
+              </div>
+            </>
+          )}
         </div>
       </div>
 

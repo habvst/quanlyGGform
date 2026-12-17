@@ -410,14 +410,8 @@ export default function App() {
       setConfigFileId(fileId);
       setFolderSettings(settings);
 
-      // Step B: Scan folder for forms and spreadsheets
+      // Step B: Scan folder for forms and spreadsheets (allow empty folders or folders without forms)
       const { forms: scannedForms, sheets: scannedSheets } = await getFolderContents(token, selectedFolderId);
-      
-      if (scannedForms.length === 0) {
-        alert('Không tìm thấy bất kỳ Google Forms nào trong thư mục đã chọn. Vui lý chọn thư mục có chứa forms!');
-        setIsConnectingFolder(false);
-        return;
-      }
 
       // Step C: Detailed info loop for each form
       const fullyLoadedForms: GoogleFormInfo[] = [];
@@ -567,7 +561,11 @@ export default function App() {
       }
 
       setForms(fullyLoadedForms);
-      generateSimulatedLogs(folderName);
+      if (fullyLoadedForms.length > 0) {
+        generateSimulatedLogs(folderName);
+      } else {
+        setNotifications([]);
+      }
       setIsFolderLoaded(true);
       setActiveTab('forms');
     } catch (err) {
@@ -1578,13 +1576,13 @@ export default function App() {
           <div className="space-y-1.5 text-left">
             <h2 className="font-sans font-black text-lg text-slate-950">Liên kết Cơ sở dữ liệu</h2>
             <p className="text-slate-500 text-xs leading-relaxed">
-              Lựa chọn thư mục Drive lưu trữ các phiếu khảo sát người bệnh, kiểm tra chất lượng lâm sàng hoặc báo cáo sự cố để đồng bộ quản lý.
+              Lựa chọn bất kỳ thư mục Drive nào để quản lý, đồng bộ hoặc tạo mới Google Form &amp; Sheets tự động từ Word.
             </p>
           </div>
 
           {/* Folder dropdown */}
           <div className="space-y-2">
-            <label className="text-[10px] font-sans font-extrabold text-slate-400 uppercase tracking-widest pl-0.5">Thư mục hồ sơ y khoa</label>
+            <label className="text-[10px] font-sans font-extrabold text-slate-400 uppercase tracking-widest pl-0.5">Thư mục Google Drive</label>
             <FolderTree
               folders={folders}
               selectedFolderId={selectedFolderId}
@@ -1599,7 +1597,7 @@ export default function App() {
             <div className="bg-amber-50 rounded-xl p-3 border border-amber-100 text-[10px] text-amber-850 flex items-start space-x-2">
               <AlertCircle className="h-4 w-4 shrink-0 mt-0.5 text-amber-500" />
               <p className="leading-relaxed">
-                Không tìm thấy thư mục phù hợp. Vui lòng tạo thư mục chứa các biểu mẫu y tế và bảng kết quả tương ứng trên Google Drive, sau đó tải lại trang!
+                Không tìm thấy thư mục nào trên Google Drive. Vui lòng tạo thư mục trên Google Drive rồi tải lại trang!
               </p>
             </div>
           )}
@@ -1986,7 +1984,38 @@ export default function App() {
                      </div>
                   </div>
 
-                  {filteredForms.length === 0 ? (
+                  {forms.length === 0 ? (
+                    <div className="py-16 text-center bg-white rounded-3xl border border-slate-200 p-6 space-y-4 shadow-3xs">
+                      <div className="h-14 w-14 rounded-2xl bg-teal-50 text-teal-600 flex items-center justify-center mx-auto border border-teal-100">
+                        <Folder className="h-6 w-6" />
+                      </div>
+                      <div className="space-y-1.5">
+                        <h4 className="font-sans font-black text-slate-900 text-base">Thư mục chưa có Google Form nào</h4>
+                        <p className="text-xs text-slate-500 max-w-md mx-auto leading-relaxed">
+                          Thư mục <span className="font-bold text-slate-700">{selectedFolderName}</span> hiện chưa chứa biểu mẫu Google Form nào. Bạn có thể tạo ngay biểu mẫu mới từ file Word bằng AI hoặc chọn thư mục khác.
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+                        <button
+                          onClick={() => setActiveTab('docx')}
+                          className="inline-flex items-center space-x-2 px-4 py-2.5 bg-teal-600 hover:bg-teal-700 text-white rounded-xl text-xs font-bold transition-all cursor-pointer shadow-sm shadow-teal-100"
+                        >
+                          <Sparkles className="h-4 w-4" />
+                          <span>Tạo Form từ Word (AI)</span>
+                        </button>
+                        <button
+                          onClick={() => {
+                            setIsFolderLoaded(false);
+                            setForms([]);
+                          }}
+                          className="inline-flex items-center space-x-2 px-4 py-2.5 border border-slate-200 hover:border-slate-300 text-slate-700 bg-white hover:bg-slate-50 rounded-xl text-xs font-bold transition-all cursor-pointer shadow-3xs"
+                        >
+                          <FolderSync className="h-4 w-4" />
+                          <span>Chọn thư mục khác</span>
+                        </button>
+                      </div>
+                    </div>
+                  ) : filteredForms.length === 0 ? (
                     <div className="py-16 text-center bg-white rounded-3xl border border-slate-200 p-6 space-y-3.5 shadow-3xs">
                       <div className="h-12 w-12 rounded-2xl bg-teal-50 text-teal-600 flex items-center justify-center mx-auto border border-teal-100">
                         <Search className="h-5 w-5" />

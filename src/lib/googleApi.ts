@@ -53,10 +53,30 @@ export const getDriveFolders = async (token: string): Promise<DriveFolder[]> => 
     allFolders = allFolders.concat(files);
     nextPageToken = data.nextPageToken || '';
     pageCount++;
-  } while (nextPageToken && pageCount < 5);
+  } while (nextPageToken && pageCount < 10);
 
   // Sort them alphabetically by name in Vietnamese
   allFolders.sort((a, b) => a.name.localeCompare(b.name, 'vi'));
+
+  // Include real My Drive root folder so users can access Drive root or use the app even with 0 subfolders
+  try {
+    const rootRes = await fetch(`${DRIVE_API_URL}/files/root?fields=id,name`, {
+      headers: getHeaders(token),
+    });
+    if (rootRes.ok) {
+      const rootData = await rootRes.json();
+      if (rootData?.id && !allFolders.some((f) => f.id === rootData.id)) {
+        allFolders.unshift({
+          id: rootData.id,
+          name: 'Drive của tôi (Thư mục gốc)',
+          parents: [],
+        });
+      }
+    }
+  } catch (e) {
+    // Ignore if root metadata cannot be fetched
+  }
+
   return allFolders;
 };
 
@@ -66,7 +86,7 @@ export const getFolderContents = async (
   folderId: string
 ): Promise<{ forms: { id: string; name: string }[]; sheets: { id: string; name: string }[] }> => {
   const query = encodeURIComponent(`'${folderId}' in parents and trashed = false`);
-  const url = `${DRIVE_API_URL}/files?q=${query}&fields=files(id,name,mimeType)&pageSize=100&supportsAllDrives=true&includeItemsFromAllDrives=true`;
+  const url = `${DRIVE_API_URL}/files?q=${query}&fields=files(id,name,mimeType)&pageSize=1000&supportsAllDrives=true&includeItemsFromAllDrives=true`;
 
   const res = await fetch(url, { headers: getHeaders(token) });
   if (!res.ok) {
@@ -616,13 +636,14 @@ export const createFormREST = async (
   token: string,
   title: string
 ): Promise<{ formId: string; responderUri: string }> => {
+  const cleanTitle = (title || 'Biểu mẫu mới').replace(/[\r\n]+/g, ' ').trim() || 'Biểu mẫu mới';
   const url = `${FORMS_API_URL}/forms`;
   const res = await fetch(url, {
     method: 'POST',
     headers: getHeaders(token),
     body: JSON.stringify({
       info: {
-        title: title,
+        title: cleanTitle,
       },
     }),
   });
@@ -677,19 +698,30 @@ export const addQuestionsREST = async (
 
   questions.forEach((q, index) => {
     const isChoice = q.type === 'MULTIPLE_CHOICE' || q.type === 'CHECKBOX' || q.type === 'DROP_DOWN';
+    const cleanQTitle = (q.title || `Câu hỏi ${index + 1}`).replace(/[\r\n]+/g, ' ').trim() || `Câu hỏi ${index + 1}`;
     
     const questionItem: any = {
       required: q.required,
     };
+
+    let uniqueOptions: string[] = [];
 
     if (isChoice) {
       let apiType = 'RADIO';
       if (q.type === 'CHECKBOX') apiType = 'CHECKBOX';
       if (q.type === 'DROP_DOWN') apiType = 'DROP_DOWN';
 
+      const cleanedOpts = (q.options || [])
+        .map(opt => (opt || '').replace(/[\r\n]+/g, ' ').trim())
+        .filter(Boolean);
+      uniqueOptions = Array.from(new Set(cleanedOpts));
+      if (uniqueOptions.length === 0) {
+        uniqueOptions = ['Lựa chọn 1'];
+      }
+
       questionItem.choiceQuestion = {
         type: apiType,
-        options: (q.options || []).map(opt => ({ value: opt })),
+        options: uniqueOptions.map(opt => ({ value: opt })),
       };
     } else {
       questionItem.textQuestion = {
@@ -701,17 +733,26 @@ export const addQuestionsREST = async (
       questionItem.grading = {
         pointValue: Math.max(1, Math.round(q.points)),
       };
-      if (q.correctAnswer) {
-        questionItem.grading.correctAnswers = {
-          answers: [{ value: q.correctAnswer }]
-        };
+      const cleanCorrect = (q.correctAnswer || '').replace(/[\r\n]+/g, ' ').trim();
+      if (cleanCorrect) {
+        if (isChoice) {
+          if (uniqueOptions.includes(cleanCorrect)) {
+            questionItem.grading.correctAnswers = {
+              answers: [{ value: cleanCorrect }]
+            };
+          }
+        } else if (q.type !== 'PARAGRAPH') {
+          questionItem.grading.correctAnswers = {
+            answers: [{ value: cleanCorrect }]
+          };
+        }
       }
     }
 
     requests.push({
       createItem: {
         item: {
-          title: q.title,
+          title: cleanQTitle,
           questionItem: {
             question: questionItem,
           },

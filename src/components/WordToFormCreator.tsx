@@ -393,6 +393,7 @@ export default function WordToFormCreator({
   
   const [isCreating, setIsCreating] = useState(false);
   const [creationStage, setCreationStage] = useState<string>('');
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [useAppsScript, setUseAppsScript] = useState(true);
   const [linkSpreadsheet, setLinkSpreadsheet] = useState(true);
 
@@ -523,6 +524,7 @@ export default function WordToFormCreator({
   };
 
   const processDocxFile = async (file: File) => {
+    setErrorMsg(null);
     setIsParsing(true);
     try {
       const arrayBuffer = await file.arrayBuffer();
@@ -560,7 +562,7 @@ export default function WordToFormCreator({
       }
     } catch (err) {
       console.error(err);
-      alert('Không thể đọc hoặc phân tách tệp tin Word. Hãy kiểm tra định dạng .docx của bạn.');
+      setErrorMsg('Không thể đọc hoặc phân tách tệp tin Word. Hãy kiểm tra định dạng .docx của bạn.');
     } finally {
       setIsParsing(false);
     }
@@ -585,9 +587,10 @@ export default function WordToFormCreator({
     if (e.dataTransfer.files && e.dataTransfer.files[0]) {
       const file = e.dataTransfer.files[0];
       if (file.name.endsWith('.docx')) {
+        setErrorMsg(null);
         await processDocxFile(file);
       } else {
-        alert('Vui lòng kéo thả tệp .docx (Word) hợp lệ.');
+        setErrorMsg('Vui lòng kéo thả tệp .docx (Word) hợp lệ.');
       }
     }
   };
@@ -595,9 +598,10 @@ export default function WordToFormCreator({
   // Text paste parsing
   const handleParsePaste = async () => {
     if (!inputText.trim()) {
-      alert('Vui lòng dán văn bản khảo sát trước.');
+      setErrorMsg('Vui lòng dán văn bản khảo sát trước.');
       return;
     }
+    setErrorMsg(null);
     setIsParsing(true);
     try {
       if (parserType === 'ai') {
@@ -622,7 +626,7 @@ export default function WordToFormCreator({
       }
     } catch (err) {
       console.error(err);
-      alert('Lỗi phân tích văn bản thô.');
+      setErrorMsg('Lỗi phân tích văn bản thô.');
     } finally {
       setIsParsing(false);
     }
@@ -707,21 +711,16 @@ export default function WordToFormCreator({
 
   // Submit flow (either Apps Script or pure Google REST API)
   const handleCreateAutomationFiles = async () => {
-    if (!token) return;
-    if (!parsedTitle.trim()) {
-      alert('Vui lòng nhập tiêu đề cho Biểu mẫu!');
+    if (!token) {
+      setErrorMsg('Phiên đăng nhập Google chưa sẵn sàng. Vui lòng đăng nhập lại.');
       return;
     }
-    
-    const sheetModeMessage = sheetConnectionMode === 'link_existing'
-      ? `liên kết với tệp Google Sheet sẵn có "${existingSheets.find(s => s.id === selectedSheetId)?.name || ''}"`
-      : 'tự động tạo tệp Google Sheet mới đồng bộ';
+    if (!parsedTitle.trim()) {
+      setErrorMsg('Vui lòng nhập tiêu đề cho Biểu mẫu!');
+      return;
+    }
 
-    const isConfirmed = window.confirm(
-      `Hệ thống sẽ tiến hành khởi tạo Google Form "${parsedTitle}" (Chế độ Quiz: ${isQuizMode ? 'BẬT' : 'TẮT'}) và ${sheetModeMessage} trong thư mục "${folderName}". Bạn có muốn bắt đầu?`
-    );
-    if (!isConfirmed) return;
-
+    setErrorMsg(null);
     setIsCreating(true);
     setCreationStage('Khởi động thiết lập tạo tệp...');
 
@@ -831,7 +830,7 @@ export default function WordToFormCreator({
 
     } catch (err: any) {
       console.error(err);
-      alert(`Gặp lỗi khi tạo tự động: ${err.message || err}. Vui lòng thử lại hoặc kiểm tra quyền tài khoản.`);
+      setErrorMsg(`Gặp lỗi khi tạo tự động: ${err.message || err}. Vui lòng thử lại hoặc kiểm tra quyền tài khoản.`);
     } finally {
       setIsCreating(false);
     }
@@ -844,6 +843,7 @@ export default function WordToFormCreator({
     setHasParsed(false);
     setInputText('');
     setCreationResult(null);
+    setErrorMsg(null);
   };
 
   return (
@@ -857,6 +857,22 @@ export default function WordToFormCreator({
           Bơm trực tiếp file tài liệu khảo sát, đề kiểm tra Word (.docx) hoặc dán văn bản thô để hệ thống AI Heuristic bóc tách câu hỏi, tự tạo Form gốc kèm Sheets liên kết trực tiếp trong cùng thư mục <span className="font-bold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded-md">"{folderName}"</span>.
         </p>
       </div>
+
+      {errorMsg && (
+        <div className="bg-rose-50 border border-rose-200 rounded-2xl p-4 flex items-start justify-between gap-3 text-xs text-rose-800">
+          <div className="flex items-start gap-2.5">
+            <AlertCircle className="h-4 w-4 text-rose-600 shrink-0 mt-0.5" />
+            <span className="font-medium leading-relaxed">{errorMsg}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setErrorMsg(null)}
+            className="text-rose-500 hover:text-rose-700 font-bold shrink-0 cursor-pointer"
+          >
+            Đóng
+          </button>
+        </div>
+      )}
 
       <AnimatePresence mode="wait">
         {!hasParsed ? (
@@ -1381,10 +1397,10 @@ export default function WordToFormCreator({
                     <AlertCircle className="h-5 w-5 text-amber-400 shrink-0 mt-0.5" />
                     <div>
                       <span className="font-bold text-xs text-amber-300 block">
-                        Chưa thiết lập Web App trên Google Apps Script cho thư mục này
+                        Chưa thiết lập Web App trên Google Apps Script cho thư mục này (Tùy chọn)
                       </span>
                       <span className="text-[10px] text-amber-200/80 block mt-1">
-                        Chúng tôi sẽ sử dụng phương thức tự động của Google API để tạo biểu mẫu và trang tính trong cùng thư mục. Dashboard sẽ đồng bộ hiển thị bằng cách tự đối khớp theo tên tệp trong thư mục. Để có đồng bộ cập nhật thời gian thực triệt để, hãy gắn mã Apps Script ở menu "Đồng bộ tối hóa" sau đó!
+                        Bạn vẫn có thể bấm nút <strong>"Kích hoạt Tạo Form &amp; Sheet"</strong> ngay bên dưới! Hệ thống sẽ tự động tạo Google Form và tệp Google Sheets trong thư mục này qua Google API. Sau đó bạn chỉ cần vào menu <strong>"Cấu hình Apps Script"</strong> nếu muốn bật đồng bộ tự động hoàn toàn.
                       </span>
                     </div>
                   </div>

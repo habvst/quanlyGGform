@@ -52,9 +52,15 @@ export default function FolderTree({ folders, selectedFolderId, onSelectFolder }
       }
     });
 
-    // Sort alphabetically
+    // Sort alphabetically, keeping Drive root pinned first
     const sortNodes = (nodes: TreeNode[]) => {
-      nodes.sort((a, b) => a.name.localeCompare(b.name, 'vi'));
+      nodes.sort((a, b) => {
+        const aIsDriveRoot = a.name === 'Drive của tôi (Thư mục gốc)';
+        const bIsDriveRoot = b.name === 'Drive của tôi (Thư mục gốc)';
+        if (aIsDriveRoot && !bIsDriveRoot) return -1;
+        if (!aIsDriveRoot && bIsDriveRoot) return 1;
+        return a.name.localeCompare(b.name, 'vi');
+      });
       nodes.forEach(n => {
         if (n.children.length > 0) {
           sortNodes(n.children);
@@ -109,14 +115,24 @@ export default function FolderTree({ folders, selectedFolderId, onSelectFolder }
     return { filteredRoots: results, autoExpandedKeys: keys };
   }, [roots, searchTerm]);
 
+  // Auto-expand Drive root on load so top-level folders are immediately visible
+  useEffect(() => {
+    const driveRoot = roots.find(r => r.name === 'Drive của tôi (Thư mục gốc)');
+    if (driveRoot) {
+      setExpandedFolderIds(prev => (driveRoot.id in prev ? prev : { ...prev, [driveRoot.id]: true }));
+    }
+  }, [roots]);
+
   // If a search occurs, merge auto-expanded keys into visual states
   useEffect(() => {
     if (autoExpandedKeys.size > 0) {
-      const updated = { ...expandedFolderIds };
-      autoExpandedKeys.forEach(id => {
-        updated[id] = true;
+      setExpandedFolderIds(prev => {
+        const updated = { ...prev };
+        autoExpandedKeys.forEach(id => {
+          updated[id] = true;
+        });
+        return updated;
       });
-      setExpandedFolderIds(updated);
     }
   }, [autoExpandedKeys]);
 
