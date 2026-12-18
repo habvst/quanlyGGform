@@ -3,17 +3,17 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
   X, Save, Calendar, ShieldCheck, Mail, Clock, HelpCircle, 
   AlertCircle, ChevronRight, ToggleLeft, ToggleRight, Globe,
   Users, UserCheck, UserPlus, Loader2, Check, Trash2, Plus,
-  Lock, Link, ExternalLink, QrCode, Download
+  Lock, Link, ExternalLink, QrCode, Download, RefreshCw
 } from 'lucide-react';
 import QRCode from 'qrcode';
 import { FormConfigSettings, GoogleFormInfo, FormPermission } from '../types';
-import { getFormPermissions, addFormPermission, deleteFormPermission, updateFormGeneralAccess } from '../lib/googleApi';
+import { getFormPermissions, addFormPermission, deleteFormPermission, updateFormGeneralAccess, DirectPermissionRole } from '../lib/googleApi';
 
 interface FormSettingsModalProps {
   isOpen: boolean;
@@ -24,6 +24,18 @@ interface FormSettingsModalProps {
   token?: string | null;
   globalAppsScriptUrl?: string;
 }
+
+const getDirectRoleFromPerm = (perm: FormPermission): DirectPermissionRole => {
+  if (perm.role === 'writer' || perm.role === 'editor') return 'writer';
+  if (perm.role === 'reader' && perm.view === 'published') return 'responder';
+  return 'reader';
+};
+
+const getRoleLabel = (role: DirectPermissionRole): string => {
+  if (role === 'responder') return 'Người trả lời';
+  if (role === 'writer') return 'Người chỉnh sửa';
+  return 'Người xem';
+};
 
 export default function FormSettingsModal({ isOpen, onClose, form, onSave, onToggleStatus, token, globalAppsScriptUrl }: FormSettingsModalProps) {
   const [enableTimeLimit, setEnableTimeLimit] = useState(false);
@@ -39,18 +51,74 @@ export default function FormSettingsModal({ isOpen, onClose, form, onSave, onTog
   const [permissions, setPermissions] = useState<FormPermission[]>([]);
   const [isLoadingPermissions, setIsLoadingPermissions] = useState(false);
   const [newEmail, setNewEmail] = useState('');
-  const [newRole, setNewRole] = useState<'reader' | 'writer'>('reader');
+  const [newRole, setNewRole] = useState<DirectPermissionRole>('responder');
   const [isAddingPermission, setIsAddingPermission] = useState(false);
+  const [updatingPermissionId, setUpdatingPermissionId] = useState<string | null>(null);
   const [isDeletingPermissionId, setIsDeletingPermissionId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [isSavingModal, setIsSavingModal] = useState(false);
   const [permissionMessage, setPermissionMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   // General Access (Quyền truy cập chung) States
   const [generalEditorRole, setGeneralEditorRole] = useState<'restricted' | 'writer'>('restricted');
   const [generalRespondentRole, setGeneralRespondentRole] = useState<'restricted' | 'reader'>('restricted');
   const [isUpdatingGeneralAccess, setIsUpdatingGeneralAccess] = useState(false);
+  const [isRefreshingPermissions, setIsRefreshingPermissions] = useState(false);
+  const [lastSyncedAt, setLastSyncedAt] = useState<string>('');
   const [copiedLink, setCopiedLink] = useState(false);
   const [qrCodeDataUrl, setQrCodeDataUrl] = useState<string>('');
+  const isFetchingPermsRef = useRef(false);
+  const lastSyncTimestampRef = useRef(0);
+
+  const syncPermissionsState = useCallback((res: FormPermission[]) => {
+    setPermissions(res);
+    const editorAccess = res.find(
+      (p) => p.type === 'anyone' && p.view !== 'published' && (p.role === 'writer' || p.role === 'editor')
+    );
+    const respondentAccess = res.find(
+      (p) => p.type === 'anyone' && p.view === 'published' && (p.role === 'reader' || p.role === 'viewer')
+    );
+    setGeneralEditorRole(editorAccess ? 'writer' : 'restricted');
+    setGeneralRespondentRole(respondentAccess ? 'reader' : 'restricted');
+    const now = new Date();
+    const hh = String(now.getHours()).padStart(2, '0');
+    const mm = String(now.getMinutes()).padStart(2, '0');
+    const ss = String(now.getSeconds()).padStart(2, '0');
+    setLastSyncedAt(`${hh}:${mm}:${ss}`);
+    lastSyncTimestampRef.current = Date.now();
+  }, []);
+
+  const refreshPermissions = useCallback(async (options?: { silent?: boolean; force?: boolean }) => {
+    if (!token || !form.id || !isOpen) return;
+    if (isFetchingPermsRef.current) return;
+    if (!options?.force && Date.now() - lastSyncTimestampRef.current < 800) return;
+
+    isFetchingPermsRef.current = true;
+    if (options?.silent) {
+      setIsRefreshingPermissions(true);
+    } else {
+      setIsLoadingPermissions(true);
+    }
+
+    try {
+      const res = await getFormPermissions(token, form.id);
+      syncPermissionsState(res);
+    } catch (err: any) {
+      console.error("Lỗi khi đồng bộ danh sách quyền từ Google Form:", err);
+      if (!options?.silent || err?.message?.includes('TOKEN_EXPIRED')) {
+        setPermissionMessage({
+          type: 'error',
+          text: err?.message?.includes('TOKEN_EXPIRED')
+            ? 'Phiên đăng nhập Google đã hết hạn. Vui lòng đăng nhập lại để đồng bộ quyền thực tế.'
+            : 'Không thể đồng bộ danh sách quyền thực tế từ Google Form.'
+        });
+      }
+    } finally {
+      isFetchingPermsRef.current = false;
+      setIsLoadingPermissions(false);
+      setIsRefreshingPermissions(false);
+    }
+  }, [token, form.id, isOpen, syncPermissionsState]);
 
   useEffect(() => {
     if (form.responderUri) {
@@ -92,35 +160,19 @@ export default function FormSettingsModal({ isOpen, onClose, form, onSave, onTog
     setIsUpdatingGeneralAccess(true);
     setPermissionMessage(null);
     
-    // Choose what the new role should be
-    let targetRole: 'restricted' | 'reader' | 'writer' = 'restricted';
-    if (status === 'active') {
-      targetRole = target === 'editor' ? 'writer' : 'reader';
-    }
+    const isPublic = status === 'active';
     
     try {
-      await updateFormGeneralAccess(token, form.id, targetRole);
+      await updateFormGeneralAccess(token, form.id, target, isPublic);
       
-      // Update local roles for immediate reactivity
-      if (targetRole === 'reader') {
-        setGeneralRespondentRole('reader');
-        setGeneralEditorRole('restricted');
-      } else if (targetRole === 'writer') {
-        setGeneralRespondentRole('restricted');
-        setGeneralEditorRole('writer');
-      } else {
-        setGeneralRespondentRole('restricted');
-        setGeneralEditorRole('restricted');
-      }
+      // Reload permissions list to reflect exact Google Drive & Google Forms state
+      const refreshed = await getFormPermissions(token, form.id);
+      syncPermissionsState(refreshed);
       
       setPermissionMessage({
         type: 'success',
         text: `Đã kết nối Google Drive và cập nhật Quyền truy cập chung thành công.`
       });
-      
-      // Reload direct list to reflect any new states
-      const refreshed = await getFormPermissions(token, form.id);
-      setPermissions(refreshed);
     } catch (err: any) {
       console.error("Lỗi khi cấu hình Quyền truy cập chung:", err);
       setPermissionMessage({
@@ -132,8 +184,8 @@ export default function FormSettingsModal({ isOpen, onClose, form, onSave, onTog
     }
   };
 
-  const handleAddDirectPermission = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleAddDirectPermission = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
     if (!token || !form.id || !newEmail.trim() || isAddingPermission) return;
 
     setIsAddingPermission(true);
@@ -146,17 +198,16 @@ export default function FormSettingsModal({ isOpen, onClose, form, onSave, onTog
       setNewEmail('');
       setPermissionMessage({
         type: 'success',
-        text: `Đã cấp quyền "${newRole === 'reader' ? 'Người trả lời / Xem' : 'Người chỉnh sửa'}" cho tài khoản ${emailToGrant} thành công.`
+        text: `Đã cấp quyền "${getRoleLabel(newRole)}" cho tài khoản ${emailToGrant} thành công.`
       });
 
-      // Tải lại danh sách
       const refreshed = await getFormPermissions(token, form.id);
-      setPermissions(refreshed);
+      syncPermissionsState(refreshed);
     } catch (err: any) {
       console.error("Lỗi khi thêm phân quyền trực tiếp:", err);
       let errMsg = 'Vui lòng kiểm tra lại xem hòm thư đã đúng định dạng hòm thư Google (Gmail, Google Workspace) chưa.';
       if (err.message && err.message.includes('400')) {
-        errMsg = 'Tài khoản không hợp lệ hoặc không phải là tài khoản Google.';
+        errMsg = 'Tài khoản không hợp lệ hoặc Google Form chưa hỗ trợ phân quyền Người trả lời cho địa chỉ này.';
       } else if (err.message && err.message.includes('404')) {
         errMsg = 'Không tìm thấy Form gốc hoặc không có quyền quản lý files này.';
       }
@@ -166,6 +217,33 @@ export default function FormSettingsModal({ isOpen, onClose, form, onSave, onTog
       });
     } finally {
       setIsAddingPermission(false);
+    }
+  };
+
+  const handleChangeDirectPermissionRole = async (perm: FormPermission, targetRole: DirectPermissionRole) => {
+    if (!token || !form.id || !perm.emailAddress || updatingPermissionId || isDeletingPermissionId) return;
+    const currentRole = getDirectRoleFromPerm(perm);
+    if (currentRole === targetRole) return;
+
+    setUpdatingPermissionId(perm.id);
+    setPermissionMessage(null);
+
+    try {
+      await addFormPermission(token, form.id, perm.emailAddress, targetRole);
+      const refreshed = await getFormPermissions(token, form.id);
+      syncPermissionsState(refreshed);
+      setPermissionMessage({
+        type: 'success',
+        text: `Đã cập nhật quyền của ${perm.emailAddress} thành "${getRoleLabel(targetRole)}" trên Google Form.`
+      });
+    } catch (err: any) {
+      console.error("Lỗi khi đổi vai trò phân quyền:", err);
+      setPermissionMessage({
+        type: 'error',
+        text: `Không thể đổi quyền của tài khoản ${perm.emailAddress}: ${err.message || 'Lỗi hệ thống Google Drive'}`
+      });
+    } finally {
+      setUpdatingPermissionId(null);
     }
   };
 
@@ -183,9 +261,8 @@ export default function FormSettingsModal({ isOpen, onClose, form, onSave, onTog
         text: `Đã thu hồi thành công quyền truy cập của tài khoản ${email}.`
       });
 
-      // Tải lại danh sách
       const refreshed = await getFormPermissions(token, form.id);
-      setPermissions(refreshed);
+      syncPermissionsState(refreshed);
     } catch (err) {
       console.error("Lỗi khi xóa phân quyền trực tiếp:", err);
       setPermissionMessage({
@@ -197,33 +274,32 @@ export default function FormSettingsModal({ isOpen, onClose, form, onSave, onTog
     }
   };
 
-  // Load permissions when form ID or token changes
+  // Load permissions when modal opens, and auto-sync when user returns from editing Google Form in another tab
   useEffect(() => {
     setConfirmDeleteId(null);
+    setPermissionMessage(null);
     if (token && form.id && isOpen) {
-      setIsLoadingPermissions(true);
-      getFormPermissions(token, form.id)
-        .then(res => {
-          setPermissions(res);
-          // Find general sharing values if present in the loaded list
-          const editorAccess = res.find(p => p.type === 'anyone' && (p.role === 'writer' || p.role === 'editor'));
-          const respondentAccess = res.find(p => p.type === 'anyone' && (p.role === 'reader' || p.role === 'viewer'));
-          
-          setGeneralEditorRole(editorAccess ? 'writer' : 'restricted');
-          setGeneralRespondentRole(respondentAccess ? 'reader' : 'restricted');
-        })
-        .catch(err => {
-          console.error("Lỗi khi lấy thông tin quyền biểu mẫu:", err);
-        })
-        .finally(() => {
-          setIsLoadingPermissions(false);
-        });
+      refreshPermissions({ force: true });
+
+      const handleReturnSync = () => {
+        if (document.visibilityState === 'hidden') return;
+        refreshPermissions({ silent: true });
+      };
+
+      window.addEventListener('focus', handleReturnSync);
+      document.addEventListener('visibilitychange', handleReturnSync);
+
+      return () => {
+        window.removeEventListener('focus', handleReturnSync);
+        document.removeEventListener('visibilitychange', handleReturnSync);
+      };
     } else {
       setPermissions([]);
       setGeneralEditorRole('restricted');
       setGeneralRespondentRole('restricted');
+      setLastSyncedAt('');
     }
-  }, [form.id, token, isOpen]);
+  }, [form.id, token, isOpen, refreshPermissions]);
 
   // Load existing settings when modal opens
   useEffect(() => {
@@ -249,8 +325,32 @@ export default function FormSettingsModal({ isOpen, onClose, form, onSave, onTog
 
   if (!isOpen) return null;
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSavingModal) return;
+
+    // If the user typed an email into the direct access box and clicked "Lưu Cấu hình"
+    // without clicking "Cấp quyền" first, apply it automatically before saving.
+    const pendingEmail = newEmail.trim().toLowerCase();
+    if (pendingEmail && token && form.id) {
+      setIsSavingModal(true);
+      setPermissionMessage(null);
+      try {
+        await addFormPermission(token, form.id, pendingEmail, newRole);
+        setNewEmail('');
+        const refreshed = await getFormPermissions(token, form.id);
+        syncPermissionsState(refreshed);
+      } catch (err: any) {
+        setIsSavingModal(false);
+        setPermissionMessage({
+          type: 'error',
+          text: `Không thể cấp quyền cho ${pendingEmail}: ${err?.message || 'Vui lòng kiểm tra lại email Google.'}`
+        });
+        return;
+      }
+      setIsSavingModal(false);
+    }
+
     onSave({
       formId: form.id,
       enableTimeLimit,
@@ -263,6 +363,8 @@ export default function FormSettingsModal({ isOpen, onClose, form, onSave, onTog
     });
     onClose();
   };
+
+  const directPermissions = permissions.filter((p) => p.type !== 'anyone');
 
   return (
     <AnimatePresence>
@@ -680,11 +782,12 @@ export default function FormSettingsModal({ isOpen, onClose, form, onSave, onTog
                     <div className="w-full sm:w-auto shrink-0 flex gap-2">
                       <select
                         value={newRole}
-                        onChange={(e) => setNewRole(e.target.value as 'reader' | 'writer')}
+                        onChange={(e) => setNewRole(e.target.value as DirectPermissionRole)}
                         className="text-xs border border-slate-200 rounded-xl px-3 py-2.5 bg-white focus:ring-2 focus:ring-indigo-500/10 focus:border-indigo-500 outline-none transition-all text-slate-700 font-bold cursor-pointer"
                       >
-                        <option value="reader">Người trả lời / Xem</option>
+                        <option value="responder">Người trả lời</option>
                         <option value="writer">Người chỉnh sửa</option>
+                        <option value="reader">Người xem</option>
                       </select>
                       
                       <button
@@ -719,9 +822,28 @@ export default function FormSettingsModal({ isOpen, onClose, form, onSave, onTog
 
                 {/* Permissions List container */}
                 <div className="space-y-2">
-                  <div className="flex items-center justify-between text-[10px] text-slate-400 uppercase tracking-widest font-black px-1">
-                    <span>Danh sách tài khoản được phép</span>
-                    <span>{permissions.length} thành viên</span>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-400 uppercase tracking-widest font-black px-1">
+                    <div className="flex items-center gap-2">
+                      <span>Danh sách tài khoản được phép</span>
+                      {lastSyncedAt && (
+                        <span className="text-[9px] font-mono font-semibold normal-case tracking-normal text-teal-600 bg-teal-50 px-1.5 py-0.5 rounded border border-teal-100">
+                          Đồng bộ lúc {lastSyncedAt}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span>{directPermissions.length} thành viên</span>
+                      <button
+                        type="button"
+                        onClick={() => refreshPermissions({ silent: true, force: true })}
+                        disabled={isLoadingPermissions || isRefreshingPermissions}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 hover:text-indigo-600 text-[9px] font-bold tracking-normal normal-case cursor-pointer transition-all disabled:opacity-50"
+                        title="Tải lại danh sách phân quyền thực tế từ Google Form"
+                      >
+                        <RefreshCw className={`h-2.5 w-2.5 ${isRefreshingPermissions ? 'animate-spin text-indigo-600' : ''}`} />
+                        <span>{isRefreshingPermissions ? 'Đang tải...' : 'Đồng bộ lại'}</span>
+                      </button>
+                    </div>
                   </div>
 
                   {isLoadingPermissions ? (
@@ -729,42 +851,71 @@ export default function FormSettingsModal({ isOpen, onClose, form, onSave, onTog
                       <Loader2 className="h-4 w-4 animate-spin text-indigo-500" />
                       <span>Đang kết nối tải danh sách từ Google...</span>
                     </div>
-                  ) : permissions.length === 0 ? (
+                  ) : directPermissions.length === 0 ? (
                     <div className="text-[10px] text-slate-400 italic py-4 text-center bg-slate-50/50 rounded-2xl border border-dashed border-slate-200">
-                      Không tìm thấy phân quyền chi tiết hoặc biểu mẫu đang ở chế độ công khai.
+                      Không tìm thấy phân quyền chi tiết cho tài khoản cụ thể nào.
                     </div>
                   ) : (
                     <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
-                      {permissions.map((perm) => {
-                        let roleLabel = 'Thành viên';
-                        let roleColor = 'bg-slate-100/80 text-slate-600 border-slate-200';
-                        
-                        if (perm.role === 'owner') {
+                      {directPermissions.map((perm) => {
+                        const isOwner = perm.role === 'owner';
+                        const directRole = getDirectRoleFromPerm(perm);
+                        let roleLabel = getRoleLabel(directRole);
+                        let roleColor = 'bg-slate-100 text-slate-600 border-slate-200';
+
+                        if (isOwner) {
                           roleLabel = 'Chủ sở hữu';
                           roleColor = 'bg-amber-500/10 text-amber-600 border-amber-500/20';
-                        } else if (perm.role === 'writer') {
-                          roleLabel = 'Người chỉnh sửa';
+                        } else if (directRole === 'writer') {
                           roleColor = 'bg-indigo-500/10 text-indigo-600 border-indigo-500/20';
-                        } else if (perm.role === 'reader') {
-                          roleLabel = 'Người trả lời';
+                        } else if (directRole === 'responder') {
                           roleColor = 'bg-emerald-500/10 text-emerald-600 border-emerald-500/20';
+                        } else {
+                          roleColor = 'bg-slate-100 text-slate-600 border-slate-300';
                         }
 
                         return (
-                          <div key={perm.id} className="flex items-center justify-between p-3 bg-white hover:bg-slate-50/50 rounded-2xl border border-slate-150 text-[11px] hover:border-indigo-150 transition-all font-sans">
+                          <div key={perm.id} className="flex items-center justify-between p-3 bg-white hover:bg-slate-50/50 rounded-2xl border border-slate-150 text-[11px] hover:border-indigo-150 transition-all font-sans gap-2">
                             <div className="flex flex-col min-w-0 pr-2">
                               <span className="font-extrabold text-slate-800 truncate text-left">
                                 {perm.displayName || 'Tài khoản Google'}
                               </span>
                               <span className="text-[10px] font-mono text-slate-500 truncate mt-0.5 text-left">
-                                {perm.emailAddress || 'Chưa định cấu hình hòm thư hoặc chia sẻ dạng liên kết'}
+                                {perm.emailAddress || 'Quyền chia sẻ theo nhóm / miền'}
                               </span>
                             </div>
                             <div className="flex items-center space-x-2 shrink-0">
-                              <span className={`inline-flex px-2 py-0.5 rounded-md text-[9px] font-black uppercase border font-sans ${roleColor}`}>
-                                {roleLabel}
-                              </span>
-                              {perm.role !== 'owner' && (
+                              {isOwner ? (
+                                <span className={`inline-flex px-2 py-0.5 rounded-md text-[9px] font-black uppercase border font-sans ${roleColor}`}>
+                                  {roleLabel}
+                                </span>
+                              ) : perm.type === 'user' && perm.emailAddress ? (
+                                <div className="flex items-center gap-1.5">
+                                  {updatingPermissionId === perm.id ? (
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[9px] font-black uppercase border bg-slate-50 text-slate-500 border-slate-200">
+                                      <Loader2 className="h-3 w-3 animate-spin" />
+                                      <span>Đang đổi...</span>
+                                    </span>
+                                  ) : (
+                                    <select
+                                      value={directRole}
+                                      disabled={updatingPermissionId !== null || isDeletingPermissionId !== null}
+                                      onChange={(e) => handleChangeDirectPermissionRole(perm, e.target.value as DirectPermissionRole)}
+                                      className={`px-2 py-0.5 rounded-md text-[9px] font-black uppercase border font-sans cursor-pointer outline-none transition-all ${roleColor}`}
+                                      title="Đổi quyền trên Google Form"
+                                    >
+                                      <option value="responder" className="bg-white text-slate-800 normal-case font-semibold">Người trả lời</option>
+                                      <option value="writer" className="bg-white text-slate-800 normal-case font-semibold">Người chỉnh sửa</option>
+                                      <option value="reader" className="bg-white text-slate-800 normal-case font-semibold">Người xem</option>
+                                    </select>
+                                  )}
+                                </div>
+                              ) : (
+                                <span className={`inline-flex px-2 py-0.5 rounded-md text-[9px] font-black uppercase border font-sans ${roleColor}`}>
+                                  {roleLabel}
+                                </span>
+                              )}
+                              {!isOwner && (
                                 <>
                                   {confirmDeleteId === perm.id ? (
                                     <div className="flex items-center space-x-1.5 bg-rose-50 border border-rose-200 px-1.5 py-1 rounded-xl">
@@ -795,7 +946,7 @@ export default function FormSettingsModal({ isOpen, onClose, form, onSave, onTog
                                   ) : (
                                     <button
                                       type="button"
-                                      disabled={isDeletingPermissionId !== null}
+                                      disabled={isDeletingPermissionId !== null || updatingPermissionId !== null}
                                       onClick={() => setConfirmDeleteId(perm.id)}
                                       className="p-1.5 rounded-lg border border-rose-100/80 hover:border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-500 hover:text-rose-700 transition-all cursor-pointer active:scale-95"
                                       title="Thu hồi quyền truy cập"
@@ -821,16 +972,23 @@ export default function FormSettingsModal({ isOpen, onClose, form, onSave, onTog
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2.5 bg-white hover:bg-slate-100 border border-slate-200 text-slate-600 rounded-xl text-[11px] font-bold uppercase tracking-wider select-none active:scale-95 transition-all cursor-pointer"
+              disabled={isSavingModal}
+              className="px-4 py-2.5 bg-white hover:bg-slate-100 border border-slate-200 text-slate-600 rounded-xl text-[11px] font-bold uppercase tracking-wider select-none active:scale-95 transition-all cursor-pointer disabled:opacity-60"
             >
               Hủy bỏ
             </button>
             <button
+              type="button"
               onClick={handleSubmit}
-              className="flex items-center space-x-2 px-5 py-2.5 bg-teal-600 hover:bg-teal-700 active:scale-95 transition-all text-white rounded-xl text-[11px] font-bold uppercase tracking-wider shadow-md shadow-teal-900/10 select-none cursor-pointer"
+              disabled={isSavingModal}
+              className="flex items-center space-x-2 px-5 py-2.5 bg-teal-600 hover:bg-teal-700 active:scale-95 transition-all text-white rounded-xl text-[11px] font-bold uppercase tracking-wider shadow-md shadow-teal-900/10 select-none cursor-pointer disabled:opacity-60"
             >
-              <Save className="h-3.5 w-3.5" />
-              <span>Lưu Cấu hình</span>
+              {isSavingModal ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Save className="h-3.5 w-3.5" />
+              )}
+              <span>{isSavingModal ? 'Đang lưu...' : 'Lưu Cấu hình'}</span>
             </button>
           </div>
         </motion.div>

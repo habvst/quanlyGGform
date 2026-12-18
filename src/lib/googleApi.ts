@@ -698,50 +698,237 @@ export const toggleFormAcceptingStatus = async (
   }
 };
 
-// 9. Get Form Permissions (Google accounts configured as readers/writers)
+export type DirectPermissionRole = 'responder' | 'reader' | 'writer';
+
+// Ensure Google Form is published so Drive API accepts view='published' responder permissions
+export const ensureFormPublished = async (
+  token: string,
+  formId: string
+): Promise<void> => {
+  try {
+    const res = await fetch(`${FORMS_API_URL}/forms/${formId}`, {
+      headers: getHeaders(token),
+    });
+    if (!res.ok) return;
+    const data = await res.json();
+    const publishState = data?.publishSettings?.publishState;
+    if (publishState && publishState.isPublished === false) {
+      await fetch(`${FORMS_API_URL}/forms/${formId}:setPublishSettings`, {
+        method: 'POST',
+        headers: getHeaders(token),
+        body: JSON.stringify({
+          publishSettings: {
+            publishState: {
+              isPublished: true,
+              isAcceptingResponses: publishState.isAcceptingResponses ?? true,
+            },
+          },
+          updateMask: 'publishState',
+        }),
+      });
+    }
+  } catch (e) {
+    console.warn(`Không thể kiểm tra/bật publishSettings cho form ${formId}:`, e);
+  }
+};
+
+const fetchPermissionsPageList = async (
+  token: string,
+  formId: string,
+  includePublishedView: boolean
+): Promise<{permissions: FormPermission[]; status: number}> => {
+  const collected: FormPermission[] = [];
+  let pageToken: string | undefined = undefined;
+  let lastStatus = 200;
+
+  do {
+    const params = new URLSearchParams({
+      pageSize: '100',
+      fields: 'nextPageToken,permissions(id,type,role,emailAddress,displayName,view)',
+      supportsAllDrives: 'true',
+    });
+    if (includePublishedView) {
+      params.set('includePermissionsForView', 'published');
+    }
+    if (pageToken) {
+      params.set('pageToken', pageToken);
+    }
+
+    const url = `${DRIVE_API_URL}/files/${formId}/permissions?${params.toString()}`;
+    const res = await fetch(url, {
+      headers: getHeaders(token),
+      cache: 'no-store',
+    });
+    lastStatus = res.status;
+
+    if (!res.ok) {
+      return {permissions: collected, status: res.status};
+    }
+
+    const data = await res.json();
+    if (Array.isArray(data.permissions)) {
+      collected.push(...data.permissions);
+    }
+    pageToken = data.nextPageToken || undefined;
+  } while (pageToken);
+
+  return {permissions: collected, status: lastStatus};
+};
+
+// 9. Get Form Permissions (merges standard file ACLs and Google Forms published responder permissions)
 export const getFormPermissions = async (
   token: string,
   formId: string
 ): Promise<FormPermission[]> => {
-  try {
-    const url = `${DRIVE_API_URL}/files/${formId}/permissions?fields=permissions(id,type,role,emailAddress,displayName)&supportsAllDrives=true`;
-    const res = await fetch(url, { headers: getHeaders(token) });
-    if (!res.ok) {
-      throw new Error(`error_${res.status}`);
-    }
-    const data = await res.json();
-    return data.permissions || [];
-  } catch (e) {
-    console.error(`Lỗi khi lấy thông tin phân quyền của form ID ${formId}:`, e);
-    return [];
+  const [publishedResult, standardResult] = await Promise.all([
+    fetchPermissionsPageList(token, formId, true),
+    fetchPermissionsPageList(token, formId, false),
+  ]);
+
+  // Surface token expiration or fatal permission failures cleanly
+  if (publishedResult.status === 401 || standardResult.status === 401) {
+    throw new Error('TOKEN_EXPIRED: Phiên xác thực Google đã hết hạn.');
   }
+
+  if (publishedResult.status >= 400 && standardResult.status >= 400) {
+    throw new Error(`error_${standardResult.status}`);
+  }
+
+  const merged = new Map<string, FormPermission>();
+
+  for (const perm of standardResult.permissions) {
+    if (perm?.id) merged.set(perm.id, perm);
+  }
+
+  for (const perm of publishedResult.permissions) {
+    if (!perm?.id) continue;
+    const existing = merged.get(perm.id);
+    if (!existing) {
+      merged.set(perm.id, perm);
+    } else {
+      merged.set(perm.id, {
+        ...existing,
+        ...perm,
+        view: perm.view || existing.view,
+      });
+    }
+  }
+
+  const roleOrder = (p: FormPermission): number => {
+    if (p.role === 'owner') return 0;
+    if (p.role === 'writer' || p.role === 'editor') return 1;
+    if (p.role === 'reader' && p.view === 'published') return 2;
+    if (p.role === 'reader' || p.role === 'viewer') return 3;
+    return 4;
+  };
+
+  return Array.from(merged.values()).sort((a, b) => roleOrder(a) - roleOrder(b));
 };
 
-// 10. Add Form Permission (Grant reader or writer access to a specific email)
+const matchesDirectRole = (perm: FormPermission, targetRole: DirectPermissionRole): boolean => {
+  if (targetRole === 'responder') {
+    return perm.role === 'reader' && perm.view === 'published';
+  }
+  if (targetRole === 'writer') {
+    return perm.role === 'writer' && perm.view !== 'published';
+  }
+  return perm.role === 'reader' && perm.view !== 'published';
+};
+
+const buildUserPermissionBody = (emailAddress: string, targetRole: DirectPermissionRole) => {
+  if (targetRole === 'responder') {
+    return {
+      role: 'reader',
+      view: 'published',
+      type: 'user',
+      emailAddress,
+    };
+  }
+  if (targetRole === 'writer') {
+    return {
+      role: 'writer',
+      type: 'user',
+      emailAddress,
+    };
+  }
+  return {
+    role: 'reader',
+    type: 'user',
+    emailAddress,
+  };
+};
+
+// 10. Add or Replace Form Permission (Grant responder [view=published], viewer, or writer access)
 export const addFormPermission = async (
   token: string,
   formId: string,
   emailAddress: string,
-  role: 'reader' | 'writer' = 'reader'
+  targetRole: DirectPermissionRole = 'responder'
 ): Promise<FormPermission> => {
+  const emailNormalized = emailAddress.trim().toLowerCase();
+
+  if (targetRole === 'responder') {
+    await ensureFormPublished(token, formId);
+  }
+
+  const currentPerms = await getFormPermissions(token, formId);
+  const existingForUser = currentPerms.filter(
+    (p) =>
+      p.type === 'user' &&
+      p.role !== 'owner' &&
+      (p.emailAddress || '').toLowerCase() === emailNormalized
+  );
+
+  const alreadyMatching = existingForUser.find((p) => matchesDirectRole(p, targetRole));
+  if (alreadyMatching) {
+    // Clean up any other conflicting role entries (e.g. an old Viewer permission alongside Responder)
+    const conflicting = existingForUser.filter((p) => p.id !== alreadyMatching.id);
+    for (const oldPerm of conflicting) {
+      await deleteFormPermission(token, formId, oldPerm.id).catch(() => {});
+    }
+    return alreadyMatching;
+  }
+
   const url = `${DRIVE_API_URL}/files/${formId}/permissions?sendNotificationEmail=false&supportsAllDrives=true`;
-  const res = await fetch(url, {
+  const payload = buildUserPermissionBody(emailNormalized, targetRole);
+
+  let res = await fetch(url, {
     method: 'POST',
     headers: getHeaders(token),
-    body: JSON.stringify({
-      role,
-      type: 'user',
-      emailAddress,
-    }),
+    body: JSON.stringify(payload),
   });
-  if (!res.ok) {
-    const errText = await res.text();
-    throw new Error(`error_${res.status}: ${errText}`);
+
+  if (res.ok) {
+    const created: FormPermission = await res.json();
+    // Remove old conflicting permissions for this user (e.g. previous Viewer/Editor role)
+    for (const oldPerm of existingForUser) {
+      if (oldPerm.id !== created.id) {
+        await deleteFormPermission(token, formId, oldPerm.id).catch(() => {});
+      }
+    }
+    return created;
   }
-  return await res.json();
+
+  // If POST failed while user already had another permission on this form, remove old permissions first then retry
+  if (existingForUser.length > 0) {
+    for (const oldPerm of existingForUser) {
+      await deleteFormPermission(token, formId, oldPerm.id).catch(() => {});
+    }
+    res = await fetch(url, {
+      method: 'POST',
+      headers: getHeaders(token),
+      body: JSON.stringify(payload),
+    });
+    if (res.ok) {
+      return await res.json();
+    }
+  }
+
+  const errText = await res.text();
+  throw new Error(`error_${res.status}: ${errText}`);
 };
 
-// 11. Delete Form Permission (Remove reader or writer access)
+// 11. Delete Form Permission (Remove responder, viewer, or writer access)
 export const deleteFormPermission = async (
   token: string,
   formId: string,
@@ -759,40 +946,74 @@ export const deleteFormPermission = async (
   return true;
 };
 
-// 12. Set or Change General Access (Anyone with link sharing)
+// 12. Set or Change General Access (Independent controls for Editor view vs Responder published view)
 export const updateFormGeneralAccess = async (
   token: string,
   formId: string,
-  role: 'restricted' | 'reader' | 'writer'
+  target: 'editor' | 'respondent',
+  isPublic: boolean
 ): Promise<boolean> => {
   try {
-    // 1. Fetch current permissions
-    const permissions = await getFormPermissions(token, formId);
-    
-    // 2. Find any permissions with type 'anyone' (General Access)
-    const anyonePerms = permissions.filter(p => p.type === 'anyone');
-    
-    // 3. Delete existing 'anyone' permissions
-    for (const perm of anyonePerms) {
-      await deleteFormPermission(token, formId, perm.id);
+    if (target === 'respondent' && isPublic) {
+      await ensureFormPublished(token, formId);
     }
-    
-    // 4. Create new general access if not restricted
-    if (role !== 'restricted') {
-      const url = `${DRIVE_API_URL}/files/${formId}/permissions?supportsAllDrives=true`;
-      const res = await fetch(url, {
-        method: 'POST',
-        headers: getHeaders(token),
-        body: JSON.stringify({
-          role,
-          type: 'anyone',
-        }),
-      });
-      if (!res.ok) {
-        const errText = await res.text();
-        throw new Error(`error_${res.status}: ${errText}`);
+
+    // 1. Fetch current permissions including published view
+    const permissions = await getFormPermissions(token, formId);
+
+    if (target === 'respondent') {
+      // Remove existing 'anyone' published responder permissions (and any legacy Drive 'anyone' reader without view)
+      const respondentPerms = permissions.filter(
+        (p) =>
+          p.type === 'anyone' &&
+          (p.view === 'published' || (p.view !== 'published' && (p.role === 'reader' || p.role === 'viewer')))
+      );
+      for (const perm of respondentPerms) {
+        await deleteFormPermission(token, formId, perm.id);
+      }
+
+      if (isPublic) {
+        const url = `${DRIVE_API_URL}/files/${formId}/permissions?supportsAllDrives=true`;
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: getHeaders(token),
+          body: JSON.stringify({
+            role: 'reader',
+            view: 'published',
+            type: 'anyone',
+          }),
+        });
+        if (!res.ok) {
+          const errText = await res.text();
+          throw new Error(`error_${res.status}: ${errText}`);
+        }
+      }
+    } else {
+      // Remove existing 'anyone' editor permissions without disturbing published responder permission
+      const editorPerms = permissions.filter(
+        (p) => p.type === 'anyone' && p.view !== 'published' && (p.role === 'writer' || p.role === 'editor')
+      );
+      for (const perm of editorPerms) {
+        await deleteFormPermission(token, formId, perm.id);
+      }
+
+      if (isPublic) {
+        const url = `${DRIVE_API_URL}/files/${formId}/permissions?supportsAllDrives=true`;
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: getHeaders(token),
+          body: JSON.stringify({
+            role: 'writer',
+            type: 'anyone',
+          }),
+        });
+        if (!res.ok) {
+          const errText = await res.text();
+          throw new Error(`error_${res.status}: ${errText}`);
+        }
       }
     }
+
     return true;
   } catch (error) {
     console.error("Lỗi khi cập nhật Quyền truy cập chung:", error);

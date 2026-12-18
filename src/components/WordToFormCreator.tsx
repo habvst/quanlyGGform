@@ -788,7 +788,7 @@ export default function WordToFormCreator({
       if (!appsScriptSuccessful) {
         // 2. FALLBACK FLOW: Pure client-side Google REST APIs
         setCreationStage('Liên kết mô-đun Google Forms API trực tiếp...');
-        const { createFormREST, addQuestionsREST, createSpreadsheetREST, moveFileToFolder } = await import('../lib/googleApi');
+        const { createFormREST, addQuestionsREST, createSpreadsheetREST, moveFileToFolder, ensureFormPublished } = await import('../lib/googleApi');
         
         // Step A: Create Form
         setCreationStage('Thiết lập biểu mẫu Google Form mới...');
@@ -797,6 +797,9 @@ export default function WordToFormCreator({
         // Step B: Set Questions
         setCreationStage(`Đang đồng bộ cấu trúc ${finalSubmissionQuestions.length} câu hỏi...`);
         await addQuestionsREST(token, formInfo.formId, finalSubmissionQuestions, parsedDesc);
+
+        // Step B2: Ensure form is published for responders
+        await ensureFormPublished(token, formInfo.formId);
         
         // Step C: Move Form to selected Drive folder
         setCreationStage('Di chuyển biểu mẫu vào Thư mục lưu trữ...');

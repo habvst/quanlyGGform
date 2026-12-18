@@ -55,6 +55,7 @@ export interface FormPermission {
   id: string;
   type: string; // 'user', 'group', 'domain', 'anyone'
   role: string; // 'owner', 'writer', 'reader'
+  view?: string; // 'published' for Google Forms responders
   emailAddress?: string;
   displayName?: string;
 }
