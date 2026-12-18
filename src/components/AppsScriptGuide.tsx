@@ -4,7 +4,7 @@
  */
 
 import React, { useState } from 'react';
-import { Clipboard, Check, HelpCircle, Activity, FileCode, Calendar, Globe, Save, AlertCircle, Loader2 } from 'lucide-react';
+import { Clipboard, Check, HelpCircle, Activity, FileCode, Calendar, Globe, Save, AlertCircle, Loader2, Clock, Zap } from 'lucide-react';
 
 interface AppsScriptGuideProps {
   folderId: string;
@@ -24,6 +24,8 @@ export default function AppsScriptGuide({
   isSavingGlobalAppsScript
 }: AppsScriptGuideProps) {
   const [copied, setCopied] = useState(false);
+  const [isTestingTrigger, setIsTestingTrigger] = useState(false);
+  const [triggerStatus, setTriggerStatus] = useState<{ type: 'success' | 'warning' | 'error'; text: string } | null>(null);
 
   // Generate perfect robust Apps Script code configured with folderId
   const appsScriptCode = `/**
@@ -109,11 +111,11 @@ function onFormSubmitTrigger(e) {
       }
     }
     
-    // 4. Kiểm tra giới hạn Thời gian Nhận phản hồi (Cấu hình tự động đồng bộ thời hạn)
+    // 4. Kiểm tra giới hạn Thời gian Nhận phản hồi (Cấu hình tự động đồng bộ thời hạn theo múi giờ chuẩn UTC)
     if (settings.enableTimeLimit) {
       const now = new Date();
-      const startTime = settings.startTime ? new Date(settings.startTime) : null;
-      const endTime = settings.endTime ? new Date(settings.endTime) : null;
+      const startTime = parseScheduleDate(settings.startTime, settings.startTimeIso);
+      const endTime = parseScheduleDate(settings.endTime, settings.endTimeIso);
       
       let expired = false;
       let notStarted = false;
@@ -129,6 +131,8 @@ function onFormSubmitTrigger(e) {
         deleteResponseFromFormAndSheet(form, sheet, responseId, e);
         if (expired) {
           form.setAcceptingResponses(false);
+          settings.isAcceptingResponses = false;
+          saveFolderConfig(config);
           sendAlertEmail("Hệ thống", "Biểu mẫu đã tự động đóng vì quá thời hạn nhận phản hồi.");
         }
         return;
@@ -144,6 +148,140 @@ function onFormSubmitTrigger(e) {
 }
 
 /**
+ * Chuyển đổi chuỗi ngày giờ cấu hình sang đối tượng Date chuẩn giờ Việt Nam (ưu tiên ISO UTC; nếu chuỗi thiếu múi giờ thì gắn +07:00)
+ */
+function parseScheduleDate(localStr, isoStr) {
+  if (isoStr) {
+    const dIso = new Date(isoStr);
+    if (!isNaN(dIso.getTime())) return dIso;
+  }
+  if (!localStr) return null;
+  const trimmed = String(localStr).trim();
+  if (/(Z|[+-]\d{2}:\d{2})$/i.test(trimmed)) {
+    const d = new Date(trimmed);
+    return isNaN(d.getTime()) ? null : d;
+  }
+  const normalized = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(trimmed)
+    ? trimmed + ":00+07:00"
+    : trimmed + "+07:00";
+  const parsed = new Date(normalized);
+  return isNaN(parsed.getTime()) ? null : parsed;
+}
+
+/**
+ * Định dạng thời gian hiển thị chuẩn Giờ Việt Nam (Asia/Ho_Chi_Minh, UTC+7)
+ */
+function formatVietnamTime(dateInput) {
+  try {
+    const d = dateInput instanceof Date ? dateInput : new Date(dateInput);
+    if (isNaN(d.getTime())) return String(dateInput || "");
+    return Utilities.formatDate(d, "Asia/Ho_Chi_Minh", "HH:mm 'ngày' dd/MM/yyyy") + " (Giờ VN UTC+7)";
+  } catch (e) {
+    return String(dateInput || "");
+  }
+}
+
+/**
+ * Trigger chạy ngầm 24/7 mỗi phút trên máy chủ Google Cloud (hoạt động kể cả khi tắt app/máy tính)
+ */
+function checkScheduledForms() {
+  const result = { checked: 0, updated: 0 };
+  try {
+    const config = getFolderConfig();
+    if (!config) return result;
+
+    const now = new Date();
+    let hasConfigChanges = false;
+    const keys = Object.keys(config);
+
+    for (let i = 0; i < keys.length; i++) {
+      const formId = keys[i];
+      if (!formId || formId === "_global_") continue;
+
+      const settings = config[formId];
+      if (!settings || !settings.enableTimeLimit) continue;
+
+      const startTime = parseScheduleDate(settings.startTime, settings.startTimeIso);
+      const endTime = parseScheduleDate(settings.endTime, settings.endTimeIso);
+      if (!startTime && !endTime) continue;
+
+      result.checked++;
+      const notStarted = startTime ? now < startTime : false;
+      const expired = endTime ? now > endTime : false;
+      let shouldAccept = !(notStarted || expired);
+
+      if (settings.isAcceptingResponses !== shouldAccept || settings.isAcceptingResponses === undefined) {
+        try {
+          const form = FormApp.openById(formId);
+
+          if (shouldAccept && settings.enableMaxResponses) {
+            const maxRes = Number(settings.maxResponses);
+            if (!isNaN(maxRes) && form.getResponses().length >= maxRes) {
+              shouldAccept = false;
+            }
+          }
+
+          if (form.isAcceptingResponses() !== shouldAccept) {
+            form.setAcceptingResponses(shouldAccept);
+            result.updated++;
+
+            if (!shouldAccept && expired) {
+              sendAlertEmail(
+                "Hệ thống hẹn giờ 24/7",
+                "Biểu mẫu \\"" + form.getTitle() + "\\" đã tự động ĐÓNG đúng thời hạn kết thúc (" + formatVietnamTime(endTime) + ")."
+              );
+            }
+          }
+
+          config[formId].isAcceptingResponses = shouldAccept;
+          hasConfigChanges = true;
+        } catch (formErr) {
+          Logger.log("Không thể cập nhật trạng thái hẹn giờ cho Form " + formId + ": " + formErr.toString());
+        }
+      }
+    }
+
+    if (hasConfigChanges) {
+      saveFolderConfig(config);
+    }
+  } catch (err) {
+    Logger.log("Lỗi chạy ngầm checkScheduledForms: " + err.toString());
+  }
+  return result;
+}
+
+/**
+ * Tự động đăng ký bộ đếm giờ chạy ngầm mỗi 1 phút trên Google Cloud
+ */
+function ensureTimeScheduleTrigger() {
+  try {
+    const triggers = ScriptApp.getProjectTriggers();
+    const matching = triggers.filter(function(t) {
+      return t.getHandlerFunction() === "checkScheduledForms";
+    });
+
+    if (matching.length > 1) {
+      for (let i = 1; i < matching.length; i++) {
+        ScriptApp.deleteTrigger(matching[i]);
+      }
+    }
+
+    if (matching.length === 0) {
+      ScriptApp.newTrigger("checkScheduledForms")
+        .timeBased()
+        .everyMinutes(1)
+        .create();
+      return { active: true, created: true };
+    }
+
+    return { active: true, created: false };
+  } catch (err) {
+    Logger.log("Không thể đăng ký time trigger: " + err.toString());
+    return { active: false, created: false, error: err.toString() };
+  }
+}
+
+/**
  * Đọc File Cấu Hình .gform_manager_settings.json trên Google Drive
  */
 function getFolderConfig() {
@@ -152,13 +290,32 @@ function getFolderConfig() {
     const files = folder.getFilesByName(CONFIG_FILE_NAME);
     if (files.hasNext()) {
       const file = files.next();
-      const content = file.getAs("application/json").getDataAsString();
+      const content = file.getBlob().getDataAsString("UTF-8");
       return JSON.parse(content);
     }
   } catch (e) {
     Logger.log("Lỗi đọc file cấu hình: " + e.toString());
   }
   return null;
+}
+
+/**
+ * Ghi cập nhật File Cấu Hình .gform_manager_settings.json trên Google Drive
+ */
+function saveFolderConfig(config) {
+  try {
+    const folder = DriveApp.getFolderById(FOLDER_ID);
+    const files = folder.getFilesByName(CONFIG_FILE_NAME);
+    const jsonStr = JSON.stringify(config, null, 2);
+    if (files.hasNext()) {
+      const file = files.next();
+      file.setContent(jsonStr);
+    } else {
+      folder.createFile(CONFIG_FILE_NAME, jsonStr, MimeType.PLAIN_TEXT);
+    }
+  } catch (e) {
+    Logger.log("Lỗi ghi file cấu hình: " + e.toString());
+  }
 }
 
 /**
@@ -199,7 +356,7 @@ function sendNewResponseNotification(formTitle, email, timestamp) {
   const subject = "📝 [Google Forms Manager] Phản hồi mới từ Form: " + formTitle;
   const body = "Xin chào,\\n\\nBiểu mẫu \\"" + formTitle + "\\" vừa nhận được câu trả lời mới hợp lệ.\\n\\n" +
                "- Người nộp: " + email + "\\n" +
-               "- Thời gian: " + timestamp + "\\n\\n" +
+               "- Thời gian: " + formatVietnamTime(timestamp) + "\\n\\n" +
                "Xem phản hồi chi tiết tại bảng điều khiển của bạn.\\nTrân trọng!";
   
   if (adminEmail) {
@@ -249,13 +406,44 @@ function doPost(e) {
                            .setMimeType(ContentService.MimeType.JSON);
     }
     
+    if (action === "ensure_time_trigger") {
+      const triggerInfo = ensureTimeScheduleTrigger();
+      const syncResult = checkScheduledForms();
+      return ContentService.createTextOutput(JSON.stringify({
+        status: "success",
+        version: "2.1",
+        triggerActive: triggerInfo.active,
+        created: triggerInfo.created,
+        triggerError: triggerInfo.error || null,
+        syncResult: syncResult,
+        message: triggerInfo.active
+          ? "Đã kích hoạt bộ đếm giờ chạy ngầm 24/7 (mỗi 1 phút) trên Google Cloud!"
+          : "Không thể tự tạo Trigger: " + (triggerInfo.error || "Vui lòng bật thủ công checkScheduledForms.")
+      })).setMimeType(ContentService.MimeType.JSON);
+    }
+
     if (action === "toggle_accepting" && formId) {
       const form = FormApp.openById(formId);
       const isAccepting = params.isAccepting === true;
       form.setAcceptingResponses(isAccepting);
-      
-      return ContentService.createTextOutput(JSON.stringify({ status: "success", message: "Cập nhật trạng thái nhận phản hồi: " + isAccepting }))
-                           .setMimeType(ContentService.MimeType.JSON);
+
+      const config = getFolderConfig();
+      if (config && config[formId]) {
+        config[formId].isAcceptingResponses = isAccepting;
+        saveFolderConfig(config);
+      }
+
+      let triggerActive = false;
+      if (params.ensureTrigger === true) {
+        const triggerInfo = ensureTimeScheduleTrigger();
+        triggerActive = triggerInfo.active;
+      }
+
+      return ContentService.createTextOutput(JSON.stringify({
+        status: "success",
+        triggerActive: triggerActive,
+        message: "Cập nhật trạng thái nhận phản hồi: " + isAccepting
+      })).setMimeType(ContentService.MimeType.JSON);
     }
     
     if (action === "create_linked_docx_form" && params.folderId && params.title) {
@@ -391,154 +579,239 @@ function doPost(e) {
     setTimeout(() => setCopied(false), 2000);
   };
 
+  const handleVerifyAndEnableCloudTrigger = async () => {
+    if (!globalAppsScriptUrl || isTestingTrigger) return;
+    setIsTestingTrigger(true);
+    setTriggerStatus(null);
+    try {
+      const res = await fetch('/api/apps-script-proxy', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          url: globalAppsScriptUrl.trim(),
+          payload: { action: 'ensure_time_trigger' },
+        }),
+      });
+      const data = await res.json();
+      if (data?.status === 'success' && data?.triggerActive) {
+        setTriggerStatus({
+          type: 'success',
+          text: data.created
+            ? 'Đã kích hoạt mới bộ đếm giờ chạy ngầm 24/7 trên Google Cloud! Lịch đóng/mở biểu mẫu sẽ chạy chính xác mỗi phút ngay cả khi tắt ứng dụng và máy tính.'
+            : 'Bộ đếm giờ chạy ngầm 24/7 trên Google Cloud đang hoạt động bình thường (kiểm tra tự động mỗi 1 phút).',
+        });
+      } else if (data?.status === 'success' && data?.triggerActive === false) {
+        setTriggerStatus({
+          type: 'warning',
+          text: data?.message || 'Web App đã phản hồi nhưng chưa cấp quyền tạo Trigger tự động. Hãy bật Trigger thủ công cho hàm checkScheduledForms theo Bước 3.',
+        });
+      } else {
+        setTriggerStatus({
+          type: 'warning',
+          text: 'Apps Script hiện tại là phiên bản cũ (chưa có hàm checkScheduledForms). Vui lòng sao chép lại mã mới bên dưới, dán vào Apps Script và chọn "Triển khai mới (New deployment)".',
+        });
+      }
+    } catch (err: any) {
+      setTriggerStatus({
+        type: 'error',
+        text: `Không thể kết nối tới Web App Apps Script: ${err?.message || 'Vui lòng kiểm tra lại URL và quyền truy cập Anyone.'}`,
+      });
+    } finally {
+      setIsTestingTrigger(false);
+    }
+  };
+
   return (
-    <div id="apps-script-guide" className="bg-white rounded-3xl border border-slate-200 shadow-sm overflow-hidden mb-8 text-left">
+    <div id="apps-script-guide" className="bg-white rounded-2xl border border-slate-200 shadow-[var(--shadow-card)] overflow-hidden mb-8 text-left">
       {/* Header Banner */}
-      <div className="bg-[#1e1b4b] border-b border-indigo-900 px-6 py-5 text-white flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div className="flex items-center space-x-3.5">
-          <div className="p-2.5 bg-indigo-950 rounded-xl text-indigo-400">
+      <div className="bg-[#101B2D] border-b border-slate-800 px-5 sm:px-6 py-5 text-white flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+        <div className="flex items-center gap-3.5 min-w-0">
+          <div className="p-2.5 bg-[#0F766E]/25 border border-[#14B8A6]/30 rounded-xl text-[#14B8A6] shrink-0">
             <Activity className="h-5 w-5" />
           </div>
-          <div>
-            <h3 className="font-sans font-black tracking-tight text-base uppercase">Đồng bộ tự hóa Apps Script</h3>
-            <p className="text-[11px] text-indigo-300 font-medium">Bơm mã tùy chỉnh vào liên kết Google Drive để kích hoạt kiểm soát bảo mật thời gian thực</p>
+          <div className="min-w-0">
+            <h3 className="font-display font-bold text-base sm:text-lg text-white leading-snug">
+              Đồng bộ tự động Google Apps Script
+            </h3>
+            <p className="text-xs text-slate-300 mt-0.5 leading-relaxed">
+              Kết nối Web App để đồng bộ xóa phản hồi trên Google Form gốc và kích hoạt hẹn giờ đóng/mở 24/7 trên Google Cloud
+            </p>
           </div>
         </div>
-        <div className="shrink-0">
+        <div className="shrink-0 self-start sm:self-center">
           {globalAppsScriptUrl ? (
-            <span className="inline-flex items-center px-3.5 py-1.5 rounded-full text-[10px] font-black bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 font-sans tracking-wide uppercase">
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse mr-2"></span>
-              Đã đồng bộ Form gốc
+            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+              <Check className="h-3.5 w-3.5" />
+              <span>Đã kết nối Web App</span>
             </span>
           ) : (
-            <span className="inline-flex items-center px-3.5 py-1.5 rounded-full text-[10px] font-black bg-amber-500/10 text-amber-400 border border-amber-500/20 font-sans tracking-wide uppercase">
-              <span className="w-1.5 h-1.5 rounded-full bg-amber-400 mr-2"></span>
-              Chờ liên kết Web App
+            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30">
+              <AlertCircle className="h-3.5 w-3.5" />
+              <span>Chưa liên kết Web App</span>
             </span>
           )}
         </div>
       </div>
 
-      <div className="p-6 space-y-6">
+      <div className="p-4 sm:p-6 space-y-6">
         {/* Global Apps Script Connection Section */}
-        <div className="bg-slate-50 border border-slate-200/60 rounded-2xl p-5 space-y-4">
-          <div className="flex items-start space-x-3 text-left">
-            <div className="p-2.5 bg-indigo-50 text-indigo-600 rounded-xl border border-indigo-100 shrink-0">
+        <div className="bg-[#F8FAFC] border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-4">
+          <div className="flex items-start gap-3 text-left">
+            <div className="p-2.5 bg-[#F0FDFA] text-[#0F766E] rounded-xl border border-[#CCFBF1] shrink-0">
               <Globe className="h-5 w-5" />
             </div>
-            <div>
-              <h4 className="font-sans font-black text-xs text-slate-800 tracking-wider uppercase">Liên kết MÃ Google Apps Script Web App</h4>
-              <p className="text-[11px] text-slate-500 mt-1 max-w-2xl leading-normal font-medium">
-                Dán địa chỉ <strong className="font-semibold text-slate-700">Mã ứng dụng Web (Web App URL)</strong> sau khi đã xuất bản triển khai (Deploy as Web App) trong Apps Script. Địa chỉ này sẽ được liên kết chung để hỗ trợ ứng dụng gỡ, xóa tận gốc các phản hồi sai lỗi trực tiếp từ xa trên Google Forms của toàn bộ các biểu mẫu trong thư mục này.
+            <div className="min-w-0">
+              <h4 className="font-display font-bold text-sm text-[#172B3A]">
+                Liên kết địa chỉ Google Apps Script Web App
+              </h4>
+              <p className="text-xs text-[#64748B] mt-1 max-w-3xl leading-relaxed">
+                Dán URL <strong className="font-semibold text-[#172B3A]">Web App (/exec)</strong> sau khi triển khai trong Apps Script. Địa chỉ này áp dụng chung cho toàn bộ biểu mẫu trong thư mục <strong className="text-[#0F766E]">{folderName}</strong>.
               </p>
             </div>
           </div>
-          
-          <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-center">
-            <div className="md:col-span-10">
+
+          <div className="flex flex-col md:flex-row gap-3 items-stretch md:items-center">
+            <div className="flex-1 min-w-0">
               <input
                 type="url"
                 placeholder="https://script.google.com/macros/s/.../exec"
                 value={globalAppsScriptUrl}
                 onChange={(e) => setGlobalAppsScriptUrl(e.target.value)}
-                className="w-full text-xs border border-slate-200 rounded-xl px-4 py-3 bg-white focus:ring-4 focus:ring-indigo-100 outline-none transition-all text-slate-800 font-semibold font-mono placeholder:font-normal placeholder:font-sans"
+                className="w-full min-h-[44px] text-xs sm:text-sm border border-slate-200 rounded-xl px-4 py-2.5 bg-white focus:border-[#0F766E] outline-none transition-colors text-[#172B3A] font-medium font-mono"
               />
             </div>
-            <div className="md:col-span-2">
-              <button
-                onClick={onSaveGlobalAppsScript}
-                disabled={isSavingGlobalAppsScript}
-                className="w-full h-full flex items-center justify-center space-x-1.5 bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-200 disabled:text-slate-400 text-white rounded-xl py-3 text-xs font-bold active:scale-98 transition-all cursor-pointer shadow-md shadow-indigo-100"
-              >
-                {isSavingGlobalAppsScript ? (
-                  <>
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                    <span>Đang lưu...</span>
-                  </>
-                ) : (
-                  <>
-                    <Save className="h-4 w-4" />
-                    <span>Lưu liên kết</span>
-                  </>
-                )}
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={onSaveGlobalAppsScript}
+              disabled={isSavingGlobalAppsScript}
+              className="min-h-[44px] md:w-44 shrink-0 flex items-center justify-center gap-2 bg-[#0F766E] hover:bg-[#0D5E58] disabled:bg-slate-200 disabled:text-slate-400 text-white rounded-xl px-4 py-2.5 text-xs font-semibold transition-colors cursor-pointer shadow-sm"
+            >
+              {isSavingGlobalAppsScript ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  <span>Đang lưu...</span>
+                </>
+              ) : (
+                <>
+                  <Save className="h-4 w-4" />
+                  <span>Lưu liên kết</span>
+                </>
+              )}
+            </button>
           </div>
 
           {!globalAppsScriptUrl ? (
-            <div className="flex items-start space-x-2 text-[10px] text-amber-700 bg-amber-50/70 rounded-xl border border-amber-100/40 p-3 mt-1.5">
-              <AlertCircle className="h-4 w-4 shrink-0 mt-0.5 text-amber-500" />
+            <div className="flex items-start gap-2.5 text-xs text-amber-800 bg-amber-50 rounded-xl border border-amber-200 p-3.5">
+              <AlertCircle className="h-4 w-4 shrink-0 mt-0.5 text-amber-600" />
               <p className="leading-relaxed">
-                Chưa có liên kết Apps Script Web App chung. Thao tác xóa câu hỏi phản hồi <strong className="font-semibold">chỉ diễn ra tạm thời trên Google Sheets</strong>. Để đồng bộ xóa triệt để tại Google Forms gốc, vui lòng dán URL và lưu lại.
+                Chưa có liên kết Apps Script Web App chung. Khi chưa kết nối, tính năng <strong className="font-semibold">hẹn giờ đóng/mở Form chỉ chạy khi trình duyệt mở</strong> và thao tác xóa phản hồi chỉ thực hiện trên Google Sheets.
               </p>
             </div>
           ) : (
-            <div className="flex items-start space-x-2 text-[10px] text-emerald-700 bg-emerald-50/50 rounded-xl border border-emerald-100/40 p-3 mt-1.5">
-              <Check className="h-4 w-4 shrink-0 mt-0.5 text-emerald-500" />
-              <p className="leading-relaxed">
-                Đã liên kết Apps Script Web App chung thành công! Thao tác xóa từ ứng dụng sẽ tự động gỡ sạch phản hồi trên cả Google Sheets và Google Forms.
-              </p>
+            <div className="space-y-2.5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-emerald-800 bg-emerald-50/70 rounded-xl border border-emerald-200 p-3.5">
+                <div className="flex items-start gap-2.5">
+                  <Check className="h-4 w-4 shrink-0 mt-0.5 text-emerald-600" />
+                  <p className="leading-relaxed">
+                    Đã liên kết Web App. Sau khi dán mã mới và chọn <strong className="font-semibold">Triển khai mới (New deployment)</strong>, hãy nhấn nút bên cạnh để kích hoạt bộ đếm giờ chạy ngầm 24/7 trên Google Cloud.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleVerifyAndEnableCloudTrigger}
+                  disabled={isTestingTrigger}
+                  className="min-h-[40px] shrink-0 inline-flex items-center justify-center gap-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:bg-emerald-300 text-white px-4 py-2 rounded-xl text-xs font-semibold transition-colors cursor-pointer"
+                >
+                  {isTestingTrigger ? (
+                    <>
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      <span>Đang kích hoạt...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Clock className="h-3.5 w-3.5" />
+                      <span>Kích hoạt hẹn giờ 24/7</span>
+                    </>
+                  )}
+                </button>
+              </div>
+
+              {triggerStatus && (
+                <div
+                  className={`flex items-start gap-2.5 text-xs rounded-xl border p-3.5 ${
+                    triggerStatus.type === 'success'
+                      ? 'bg-[#F0FDFA] text-[#0F766E] border-[#99F6E4]'
+                      : triggerStatus.type === 'warning'
+                      ? 'bg-amber-50 text-amber-800 border-amber-200'
+                      : 'bg-red-50 text-red-700 border-red-200'
+                  }`}
+                >
+                  {triggerStatus.type === 'success' ? (
+                    <Zap className="h-4 w-4 shrink-0 mt-0.5" />
+                  ) : (
+                    <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                  )}
+                  <p className="leading-relaxed font-medium">{triggerStatus.text}</p>
+                </div>
+              )}
             </div>
           )}
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-12 gap-6">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           {/* Instructions Column */}
-          <div className="md:col-span-5 space-y-4">
-            <h4 className="font-sans font-black text-xs text-slate-800 tracking-wider uppercase flex items-center space-x-2">
-              <FileCode className="h-4.5 w-4.5 text-indigo-500" />
-              <span>Quy trình cài đặt 3 bước đơn giản</span>
+          <div className="lg:col-span-5 space-y-4">
+            <h4 className="font-display font-bold text-sm text-[#172B3A] flex items-center gap-2">
+              <FileCode className="h-4.5 w-4.5 text-[#0F766E]" />
+              <span>Quy trình cài đặt 3 bước</span>
             </h4>
 
             <div className="space-y-4">
-              {/* Step 1 */}
-              <div className="flex items-start space-x-3.5">
-                <span className="flex items-center justify-center font-mono font-black text-xs bg-slate-100 text-slate-700 h-6.5 w-6.5 rounded-xl shrink-0 border border-slate-200">
+              <div className="flex items-start gap-3">
+                <span className="flex items-center justify-center font-mono tabular-nums font-bold text-xs bg-slate-100 text-[#172B3A] h-7 w-7 rounded-lg shrink-0 border border-slate-200">
                   01
                 </span>
-                <p className="text-slate-600 text-xs leading-relaxed mt-0.5">
-                  Mở tệp trang tính <strong className="text-slate-900 font-bold font-sans">Google Sheets</strong> chứa danh sách câu trả lời của biểu mẫu. Chọn menu <strong className="text-slate-900 font-bold">Tiện ích mở rộng &rarr; Apps Script</strong>.
+                <p className="text-[#64748B] text-xs leading-relaxed pt-0.5">
+                  Mở tệp <strong className="text-[#172B3A] font-semibold">Google Sheets</strong> chứa dữ liệu trả lời của biểu mẫu, chọn <strong className="text-[#172B3A] font-semibold">Tiện ích mở rộng &rarr; Apps Script</strong>.
                 </p>
               </div>
 
-              {/* Step 2 */}
-              <div className="flex items-start space-x-3.5">
-                <span className="flex items-center justify-center font-mono font-black text-xs bg-slate-100 text-slate-705 h-6.5 w-6.5 rounded-xl shrink-0 border border-slate-200">
+              <div className="flex items-start gap-3">
+                <span className="flex items-center justify-center font-mono tabular-nums font-bold text-xs bg-slate-100 text-[#172B3A] h-7 w-7 rounded-lg shrink-0 border border-slate-200">
                   02
                 </span>
-                <p className="text-slate-600 text-xs leading-relaxed mt-0.5">
-                  Xóa sạch đoạn code rỗng mặc định hiện tại, <strong className="text-indigo-600 font-bold">Dán mã thông minh</strong> được cung cấp ở khu bên phải vào, rồi nhấn phím <kbd className="bg-slate-50 border border-slate-200 px-1 py-0.5 rounded text-[10px] font-mono font-bold">Ctrl + S</kbd> để lưu.
+                <p className="text-[#64748B] text-xs leading-relaxed pt-0.5">
+                  Xóa mã mặc định, <strong className="text-[#0F766E] font-semibold">dán đoạn mã bên phải</strong> vào và nhấn <kbd className="bg-slate-100 border border-slate-200 px-1.5 py-0.5 rounded text-[11px] font-mono font-semibold text-[#172B3A]">Ctrl + S</kbd>. Sau đó chọn <strong className="text-[#172B3A] font-semibold">Triển khai &rarr; Triển khai mới (Web App, quyền truy cập: Anyone)</strong> và dán URL vào ô phía trên.
                 </p>
               </div>
 
-              {/* Step 3 */}
-              <div className="flex items-start space-x-3.5">
-                <span className="flex items-center justify-center font-mono font-black text-xs bg-indigo-600 text-white h-6.5 w-6.5 rounded-xl shrink-0 border border-indigo-500">
+              <div className="flex items-start gap-3">
+                <span className="flex items-center justify-center font-mono tabular-nums font-bold text-xs bg-[#0F766E] text-white h-7 w-7 rounded-lg shrink-0">
                   03
                 </span>
-                <div className="text-slate-600 text-xs leading-relaxed mt-0.5 space-y-1.5">
-                  <p className="font-bold text-slate-800">
-                    Bật bộ kích hoạt theo dõi tự động:
+                <div className="text-[#64748B] text-xs leading-relaxed pt-0.5 space-y-1.5">
+                  <p className="font-semibold text-[#172B3A]">
+                    Bật bộ kích hoạt theo dõi &amp; Hẹn giờ 24/7:
                   </p>
-                  <ul className="list-disc pl-4 space-y-1 text-[11px] text-slate-500 font-medium">
-                    <li>Chọn mục <strong className="text-indigo-600">Trình kích hoạt (hình chiếc đồng hồ)</strong> ở menu dọc trái.</li>
-                    <li>Nhấn <strong className="text-slate-900">Thêm Trình kích hoạt (Add Trigger)</strong> ở góc dưới.</li>
-                    <li>Chọn chạy hàm: <strong className="text-slate-800 font-bold font-mono text-[10px]">"onFormSubmitTrigger"</strong>.</li>
-                    <li>Nguồn sự kiện: <strong className="text-slate-800 font-bold">"Từ trang tính" (From Spreadsheet)</strong>.</li>
-                    <li>Loại sự kiện: <strong className="text-slate-800 font-bold">"Khi gửi biểu mẫu" (On form submit)</strong>.</li>
+                  <ul className="list-disc pl-4 space-y-1">
+                    <li>
+                      Nhấn nút <strong className="text-emerald-700">"Kích hoạt hẹn giờ 24/7"</strong> ở trên để tự đăng ký hàm <code className="font-mono text-[11px] text-[#172B3A] bg-slate-100 px-1 rounded">checkScheduledForms</code> chạy mỗi phút trên Google Cloud.
+                    </li>
+                    <li>
+                      Để lọc phản hồi tức thì khi nộp bài, vào mục <strong className="text-[#2563EB]">Trình kích hoạt (Triggers)</strong> &rarr; Thêm cho hàm <code className="font-mono text-[11px] text-[#172B3A] bg-slate-100 px-1 rounded">onFormSubmitTrigger</code> (Sự kiện: Khi gửi biểu mẫu).
+                    </li>
                   </ul>
                 </div>
               </div>
             </div>
 
-            {/* Warning Info */}
-            <div className="bg-indigo-50/50 rounded-2xl border border-indigo-100 p-4 mt-6">
-              <div className="flex space-x-2.5 items-start">
-                <HelpCircle className="h-5 w-5 text-indigo-500 shrink-0 mt-0.5" />
+            <div className="bg-[#F0FDFA] rounded-xl border border-[#CCFBF1] p-4">
+              <div className="flex gap-2.5 items-start">
+                <HelpCircle className="h-4.5 w-4.5 text-[#0F766E] shrink-0 mt-0.5" />
                 <div>
-                  <h5 className="text-[10px] font-bold text-indigo-900 uppercase tracking-widest font-mono">Ý nghĩa bảo mật</h5>
-                  <p className="text-indigo-800 text-[11px] leading-relaxed mt-1 font-medium">
-                    Apps Script là bộ cầu nối trực tiếp đóng form tự động khi hết giờ, giới hạn số phản hồi vượt luồng và chặn email ngoài Whitelist để đảm bảo quy chế thu thập an toàn nhất!
+                  <h5 className="text-xs font-bold text-[#0F766E]">Chạy ngầm 24/7 trên Google Cloud (Giờ VN UTC+7)</h5>
+                  <p className="text-[#172B3A]/80 text-xs leading-relaxed mt-1">
+                    Nhờ mã UTC ISO chuẩn múi giờ và hàm <code className="font-mono bg-white px-1 rounded text-[11px]">checkScheduledForms</code>, biểu mẫu tự động mở và đóng đúng giờ Việt Nam ngay cả khi bạn tắt ứng dụng hoặc máy tính.
                   </p>
                 </div>
               </div>
@@ -546,36 +819,37 @@ function doPost(e) {
           </div>
 
           {/* Code Viewer Column */}
-          <div className="md:col-span-7 flex flex-col h-[460px] border border-slate-200 rounded-2xl overflow-hidden shadow-sm bg-slate-950">
-            {/* Terminal Window Header */}
-            <div className="bg-[#0f0e1a] px-4 py-3 border-b border-indigo-950/40 flex items-center justify-between shrink-0 select-none">
-              <div className="flex items-center space-x-2">
-                <span className="w-3 h-3 rounded-full bg-rose-500/80 block"></span>
-                <span className="w-3 h-3 rounded-full bg-amber-550/80 block"></span>
-                <span className="w-3 h-3 rounded-full bg-emerald-500/80 block"></span>
-                <span className="text-[10px] font-mono font-bold text-slate-400 pl-2 select-none truncate max-w-[130px] sm:max-w-xs">
-                  {folderName ? `gform_manager_${folderName.toLowerCase().replace(/[^a-z0-9]/g, '_') || 'settings'}.js` : 'gform_manager.js'}
+          <div className="lg:col-span-7 min-w-0 flex flex-col h-[420px] sm:h-[460px] border border-slate-200 rounded-2xl overflow-hidden shadow-sm bg-[#101B2D]">
+            <div className="bg-[#0B1320] px-4 py-3 border-b border-slate-800 flex items-center justify-between gap-2 shrink-0 select-none">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="w-2.5 h-2.5 rounded-full bg-red-400/80 shrink-0" />
+                <span className="w-2.5 h-2.5 rounded-full bg-amber-400/80 shrink-0" />
+                <span className="w-2.5 h-2.5 rounded-full bg-emerald-400/80 shrink-0" />
+                <span className="text-xs font-mono text-slate-300 pl-1.5 truncate">
+                  {folderName
+                    ? `medform_${folderName.toLowerCase().replace(/[^a-z0-9]/g, '_') || 'script'}.gs`
+                    : 'medform_script.gs'}
                 </span>
               </div>
               <button
+                type="button"
                 onClick={copyToClipboard}
-                className="flex items-center space-x-1.5 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 active:scale-95 text-white text-[11px] font-bold rounded-xl transition-all cursor-pointer shadow-sm shadow-indigo-950"
+                className="min-h-[36px] flex items-center gap-1.5 px-3 py-1.5 bg-[#0F766E] hover:bg-[#0D5E58] text-white text-xs font-semibold rounded-lg transition-colors cursor-pointer shrink-0"
               >
                 {copied ? (
                   <>
                     <Check className="h-3.5 w-3.5 text-emerald-300" />
-                    <span>Đã sao chép!</span>
+                    <span>Đã sao chép</span>
                   </>
                 ) : (
                   <>
                     <Clipboard className="h-3.5 w-3.5" />
-                    <span>Sao chép mã Apps Script</span>
+                    <span>Sao chép mã</span>
                   </>
                 )}
               </button>
             </div>
-            {/* Embedded JavaScript Content */}
-            <pre className="p-4 text-xs font-mono overflow-auto select-all leading-relaxed flex-1 text-left bg-[#080711] text-indigo-100/90 selection:bg-indigo-500/30">
+            <pre className="p-4 text-xs font-mono overflow-auto select-all leading-relaxed flex-1 text-left bg-[#101B2D] text-slate-100 scrollbar-thin">
               {appsScriptCode}
             </pre>
           </div>

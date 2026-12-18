@@ -8,6 +8,8 @@ export interface FormConfigSettings {
   enableTimeLimit: boolean;
   startTime: string; // YYYY-MM-DDTHH:mm
   endTime: string;   // YYYY-MM-DDTHH:mm
+  startTimeIso?: string; // UTC ISO string for timezone-safe Apps Script cloud checks
+  endTimeIso?: string;   // UTC ISO string for timezone-safe Apps Script cloud checks
   enableMaxResponses: boolean;
   maxResponses: number;
   enableEmailWhitelist: boolean;

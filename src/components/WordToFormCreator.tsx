@@ -851,26 +851,36 @@ export default function WordToFormCreator({
 
   return (
     <div className="space-y-6 text-left">
-      <div className="bg-slate-50 border border-slate-200/60 rounded-3xl p-6">
-        <h2 className="font-sans font-black tracking-tight text-xl uppercase text-indigo-950 flex items-center space-x-2">
-          <FileText className="h-6 w-6 text-indigo-600" />
-          <span>Tự động hóa Tạo Form & Sheets từ Word</span>
-        </h2>
-        <p className="text-slate-500 text-xs font-medium max-w-2xl mt-1">
-          Bơm trực tiếp file tài liệu khảo sát, đề kiểm tra Word (.docx) hoặc dán văn bản thô để hệ thống AI Heuristic bóc tách câu hỏi, tự tạo Form gốc kèm Sheets liên kết trực tiếp trong cùng thư mục <span className="font-bold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded-md">"{folderName}"</span>.
-        </p>
+      <div className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 shadow-[var(--shadow-card)]">
+        <div className="flex items-start gap-3.5">
+          <div className="p-2.5 bg-[#F0FDFA] text-[#0F766E] border border-[#CCFBF1] rounded-xl shrink-0">
+            <FileText className="h-5 w-5" />
+          </div>
+          <div className="min-w-0">
+            <h2 className="font-display font-bold text-lg sm:text-xl text-[#172B3A]">
+              Tạo Google Form &amp; Sheets tự động từ Word
+            </h2>
+            <p className="text-[#64748B] text-xs sm:text-sm max-w-3xl mt-1 leading-relaxed">
+              Tải lên tệp Word (.docx) hoặc dán văn bản câu hỏi để hệ thống AI bóc tách cấu trúc, tự động tạo Google Form và bảng tính Google Sheets liên kết ngay trong thư mục{' '}
+              <span className="font-semibold text-[#0F766E] bg-[#F0FDFA] px-2 py-0.5 rounded-md border border-[#CCFBF1]">
+                {folderName}
+              </span>
+              .
+            </p>
+          </div>
+        </div>
       </div>
 
       {errorMsg && (
-        <div className="bg-rose-50 border border-rose-200 rounded-2xl p-4 flex items-start justify-between gap-3 text-xs text-rose-800">
+        <div className="bg-red-50 border border-red-200 rounded-2xl p-4 flex items-start justify-between gap-3 text-xs sm:text-sm text-red-700">
           <div className="flex items-start gap-2.5">
-            <AlertCircle className="h-4 w-4 text-rose-600 shrink-0 mt-0.5" />
+            <AlertCircle className="h-4.5 w-4.5 text-red-600 shrink-0 mt-0.5" />
             <span className="font-medium leading-relaxed">{errorMsg}</span>
           </div>
           <button
             type="button"
             onClick={() => setErrorMsg(null)}
-            className="text-rose-500 hover:text-rose-700 font-bold shrink-0 cursor-pointer"
+            className="text-red-600 hover:text-red-800 font-semibold shrink-0 cursor-pointer"
           >
             Đóng
           </button>
@@ -882,92 +892,118 @@ export default function WordToFormCreator({
           /* SECTION 1: UPLOAD & PASTE SOURCE */
           <motion.div
             key="source-input"
-            initial={{ opacity: 0, y: 10 }}
+            initial={{ opacity: 0, y: 8 }}
             animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -10 }}
-            className="bg-white rounded-3xl border border-slate-200 shadow-sm overflow-hidden"
+            exit={{ opacity: 0, y: -8 }}
+            className="bg-white rounded-2xl border border-slate-200 shadow-[var(--shadow-card)] overflow-hidden"
           >
-            {/* Header tab choose */}
-            <div className="border-b border-slate-100 flex p-2 bg-slate-50/50">
+            <div className="border-b border-slate-200 flex p-2 bg-[#F8FAFC] gap-1.5">
               <button
+                type="button"
                 onClick={() => setSourceType('upload')}
-                className={`flex-1 py-3 px-4 rounded-xl font-sans text-xs font-bold transition-all flex items-center justify-center space-x-2 cursor-pointer ${
-                  sourceType === 'upload' 
-                    ? 'bg-indigo-600 text-white shadow-md shadow-indigo-600/10 scale-[1.01]' 
-                    : 'text-slate-600 hover:text-indigo-600 hover:bg-white/50'
+                className={`flex-1 min-h-[44px] py-2.5 px-3 rounded-xl text-xs sm:text-sm font-semibold transition-colors flex items-center justify-center gap-2 cursor-pointer ${
+                  sourceType === 'upload'
+                    ? 'bg-[#0F766E] text-white shadow-sm'
+                    : 'text-[#64748B] hover:text-[#172B3A] hover:bg-white'
                 }`}
               >
-                <UploadCloud className="h-4 w-4" />
+                <UploadCloud className="h-4 w-4 shrink-0" />
                 <span>Tải lên File Word (.docx)</span>
               </button>
               <button
+                type="button"
                 onClick={() => setSourceType('paste')}
-                className={`flex-1 py-3 px-4 rounded-xl font-sans text-xs font-bold transition-all flex items-center justify-center space-x-2 cursor-pointer ${
-                  sourceType === 'paste' 
-                    ? 'bg-indigo-600 text-white shadow-md shadow-indigo-600/10 scale-[1.01]' 
-                    : 'text-slate-600 hover:text-indigo-600 hover:bg-white/50'
+                className={`flex-1 min-h-[44px] py-2.5 px-3 rounded-xl text-xs sm:text-sm font-semibold transition-colors flex items-center justify-center gap-2 cursor-pointer ${
+                  sourceType === 'paste'
+                    ? 'bg-[#0F766E] text-white shadow-sm'
+                    : 'text-[#64748B] hover:text-[#172B3A] hover:bg-white'
                 }`}
               >
-                <FileText className="h-4 w-4" />
-                <span>Dán văn bản văn bản thô</span>
+                <FileText className="h-4 w-4 shrink-0" />
+                <span>Dán văn bản thô</span>
               </button>
             </div>
 
-            <div className="p-8">
+            <div className="p-4 sm:p-6 md:p-8 space-y-6">
               {/* Parser Selector */}
-              <div className="mb-6 bg-indigo-50/30 border border-indigo-100/50 p-4 rounded-2xl text-left">
-                <span className="text-[10px] uppercase font-bold text-indigo-900/60 block mb-3 font-sans tracking-wider">Cấu hình thuật toán phân tích</span>
+              <div className="bg-[#F8FAFC] border border-slate-200 p-4 rounded-2xl text-left">
+                <span className="text-xs font-bold text-[#172B3A] block mb-3">
+                  Chọn phương thức bóc tách câu hỏi
+                </span>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <button
                     type="button"
                     onClick={() => setParserType('ai')}
-                    className={`p-4 rounded-xl border-2 text-left transition-all flex items-start space-x-3 cursor-pointer ${
+                    className={`p-3.5 sm:p-4 rounded-xl border text-left transition-colors flex items-start gap-3 cursor-pointer ${
                       parserType === 'ai'
-                        ? 'bg-indigo-50/80 border-indigo-600 text-indigo-950 shadow-sm ring-2 ring-indigo-600/15'
-                        : 'bg-white/40 border-slate-200 text-slate-500 hover:bg-white/80 hover:border-slate-300'
+                        ? 'bg-[#F0FDFA] border-[#0F766E] text-[#172B3A] ring-1 ring-[#0F766E]'
+                        : 'bg-white border-slate-200 text-[#64748B] hover:border-slate-300'
                     }`}
                   >
-                    <div className={`p-2.5 rounded-lg shrink-0 ${parserType === 'ai' ? 'bg-indigo-600 text-white shadow-sm' : 'bg-slate-100 text-slate-400'}`}>
-                      <Sparkles className="h-4 w-4 animate-pulse" />
+                    <div
+                      className={`p-2 rounded-lg shrink-0 ${
+                        parserType === 'ai' ? 'bg-[#0F766E] text-white' : 'bg-slate-100 text-[#64748B]'
+                      }`}
+                    >
+                      <Sparkles className="h-4 w-4" />
                     </div>
                     <div>
-                      <span className="font-bold text-xs block">Phân tích bằng AI Gemini (Khuyên dùng)</span>
-                      <span className="text-[10px] text-slate-450 leading-tight block mt-0.5">Tự động nhận diện câu hỏi, học và khớp đáp án chính xác tới 99%</span>
+                      <span className="font-semibold text-xs sm:text-sm text-[#172B3A] block">
+                        Phân tích bằng AI (Khuyên dùng)
+                      </span>
+                      <span className="text-xs text-[#64748B] leading-relaxed block mt-0.5">
+                        Tự động nhận diện dạng câu hỏi, lựa chọn và đáp án chuẩn xác
+                      </span>
                     </div>
                   </button>
 
                   <button
                     type="button"
                     onClick={() => setParserType('traditional')}
-                    className={`p-4 rounded-xl border-2 text-left transition-all flex items-start space-x-3 cursor-pointer ${
+                    className={`p-3.5 sm:p-4 rounded-xl border text-left transition-colors flex items-start gap-3 cursor-pointer ${
                       parserType === 'traditional'
-                        ? 'bg-indigo-50/80 border-indigo-600 text-indigo-950 shadow-sm ring-2 ring-indigo-600/15'
-                        : 'bg-white/40 border-slate-200 text-slate-500 hover:bg-white/80 hover:border-slate-300'
+                        ? 'bg-[#F0FDFA] border-[#0F766E] text-[#172B3A] ring-1 ring-[#0F766E]'
+                        : 'bg-white border-slate-200 text-[#64748B] hover:border-slate-300'
                     }`}
                   >
-                    <div className={`p-2.5 rounded-lg shrink-0 ${parserType === 'traditional' ? 'bg-indigo-600 text-white shadow-sm' : 'bg-slate-100 text-slate-400'}`}>
+                    <div
+                      className={`p-2 rounded-lg shrink-0 ${
+                        parserType === 'traditional' ? 'bg-[#0F766E] text-white' : 'bg-slate-100 text-[#64748B]'
+                      }`}
+                    >
                       <Settings className="h-4 w-4" />
                     </div>
                     <div>
-                      <span className="font-bold text-xs block">Giải mã Heuristics truyền thống</span>
-                      <span className="text-[10px] text-slate-450 leading-tight block mt-0.5">Bóc tách thô thuần túy dựa trên các ký hiệu văn bản đầu dòng</span>
+                      <span className="font-semibold text-xs sm:text-sm text-[#172B3A] block">
+                        Giải mã Heuristics truyền thống
+                      </span>
+                      <span className="text-xs text-[#64748B] leading-relaxed block mt-0.5">
+                        Bóc tách trực tiếp dựa trên ký hiệu đánh số Câu, A/B/C/D đầu dòng
+                      </span>
                     </div>
                   </button>
                 </div>
               </div>
 
               {sourceType === 'upload' ? (
-                /* FILE UPLOAD DRAG BOX */
                 <div
                   onDragEnter={handleDrag}
                   onDragOver={handleDrag}
                   onDragLeave={handleDrag}
                   onDrop={handleDrop}
                   onClick={() => fileInputRef.current?.click()}
-                  className={`border-2 border-dashed rounded-3xl p-10 flex flex-col items-center justify-center text-center cursor-pointer transition-all ${
-                    dragActive 
-                      ? 'border-indigo-500 bg-indigo-50/40 scale-[0.99]' 
-                      : 'border-slate-200 hover:border-slate-350 hover:bg-slate-50/50 bg-white'
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      fileInputRef.current?.click();
+                    }
+                  }}
+                  className={`border-2 border-dashed rounded-2xl p-8 sm:p-10 flex flex-col items-center justify-center text-center cursor-pointer transition-colors ${
+                    dragActive
+                      ? 'border-[#0F766E] bg-[#F0FDFA]'
+                      : 'border-slate-300 hover:border-[#14B8A6] hover:bg-[#F8FAFC] bg-white'
                   }`}
                 >
                   <input
@@ -977,56 +1013,62 @@ export default function WordToFormCreator({
                     accept=".docx"
                     className="hidden"
                   />
-                  
+
                   {isParsing ? (
                     <div className="space-y-3">
-                      <RefreshCw className="h-10 w-10 text-indigo-600 animate-spin mx-auto animate-pulse" />
-                      <p className="font-bold text-slate-800 text-sm">Đang giải nén và phân tách tệp tin .docx...</p>
-                      <p className="text-slate-400 text-xs">Vui lòng chờ trong chốc lát</p>
+                      <RefreshCw className="h-10 w-10 text-[#0F766E] animate-spin mx-auto" />
+                      <p className="font-semibold text-[#172B3A] text-sm">
+                        Đang giải nén và phân tách tệp .docx...
+                      </p>
+                      <p className="text-[#64748B] text-xs">Vui lòng chờ trong giây lát</p>
                     </div>
                   ) : (
-                    <div className="space-y-4">
-                      <div className="p-4 bg-indigo-50 rounded-2xl text-indigo-650 w-fit mx-auto border border-indigo-100/50 shadow-xs">
-                        <FileText className="h-8 w-8 text-indigo-600" />
+                    <div className="space-y-3">
+                      <div className="p-3.5 bg-[#F0FDFA] rounded-2xl text-[#0F766E] w-fit mx-auto border border-[#CCFBF1]">
+                        <UploadCloud className="h-8 w-8" />
                       </div>
                       <div>
-                        <p className="font-bold text-slate-800 text-sm">Kéo & Thả file Word của bạn tại đây</p>
-                        <p className="text-slate-400 text-xs mt-1">Hoặc click để duyệt tìm tệp chương trình (.docx)</p>
+                        <p className="font-semibold text-[#172B3A] text-sm">
+                          Kéo và thả tệp Word (.docx) vào đây
+                        </p>
+                        <p className="text-[#64748B] text-xs mt-1">
+                          Hoặc nhấn để chọn tệp từ máy tính / điện thoại của bạn
+                        </p>
                       </div>
-                      <div className="inline-flex py-1.5 px-3 rounded-full text-[10px] font-semibold bg-indigo-50 text-indigo-700 tracking-wider">
-                        TIẾT KIỆM THỜI GIAN 100%
-                      </div>
+                      <span className="inline-flex py-1 px-3 rounded-lg text-xs font-medium bg-[#F0FDFA] text-[#0F766E] border border-[#CCFBF1]">
+                        Hỗ trợ định dạng Microsoft Word .docx
+                      </span>
                     </div>
                   )}
                 </div>
               ) : (
-                /* COPY-PASTE EDITOR */
                 <div className="space-y-4">
-                  <div className="text-slate-500 text-xs font-semibold uppercase tracking-wider mb-1 flex items-center space-x-1.5">
-                    <span>Nhập dữ liệu văn bản theo cấu trúc:</span>
-                  </div>
+                  <label className="text-xs font-semibold text-[#172B3A] block">
+                    Nhập hoặc dán nội dung câu hỏi theo cấu trúc:
+                  </label>
                   <textarea
                     value={inputText}
-                    onChange={e => setInputText(e.target.value)}
-                    placeholder={`Ví dụ cấu trúc:\nTiêu đề: Khảo sát lâm sàng về dinh dưỡng\nMô tả: Đóng góp ý kiến của các cán bộ nội trú\n\nCâu 1: Cấp bậc hoạt động của bạn là gì?\nA. Điều dưỡng\nB. Bác sĩ chuyên khoa\nC. Trưởng khoa\n\nCâu 2: Nhận xét quy trình chuẩn bị thuốc dã ngoại...`}
-                    rows={12}
-                    className="w-full px-5 py-4 border border-slate-200 rounded-2xl font-mono text-xs text-slate-800 focus:outline-hidden focus:ring-2 focus:ring-indigo-500/40 bg-slate-50 focus:bg-white transition-all resize-y"
+                    onChange={(e) => setInputText(e.target.value)}
+                    placeholder={`Ví dụ cấu trúc:\nTiêu đề: Khảo sát đánh giá quy trình điều dưỡng\nMô tả: Dành cho nhân viên khoa lâm sàng\n\nCâu 1: Vị trí công tác hiện tại của bạn?\nA. Điều dưỡng viên\nB. Bác sĩ điều trị\nC. Kỹ thuật viên\n\nCâu 2: Đề xuất cải tiến quy trình...`}
+                    rows={10}
+                    className="w-full p-4 border border-slate-200 rounded-xl font-mono text-xs sm:text-sm text-[#172B3A] focus:outline-none focus:border-[#0F766E] bg-[#F8FAFC] focus:bg-white transition-colors resize-y"
                   />
-                  <div className="flex justify-end pt-2">
+                  <div className="flex justify-end">
                     <button
+                      type="button"
                       onClick={handleParsePaste}
                       disabled={isParsing}
-                      className="px-6 py-3 bg-indigo-600 hover:bg-indigo-700 text-white rounded-2xl font-sans text-xs font-bold shadow-md hover:shadow-lg hover:scale-[1.01] active:scale-100 transition-all flex items-center space-x-2 disabled:bg-slate-300 cursor-pointer"
+                      className="min-h-[44px] w-full sm:w-auto px-6 py-2.5 bg-[#0F766E] hover:bg-[#0D5E58] text-white rounded-xl text-xs sm:text-sm font-semibold shadow-sm transition-colors flex items-center justify-center gap-2 disabled:bg-slate-300 cursor-pointer"
                     >
                       {isParsing ? (
                         <>
                           <Loader2 className="h-4 w-4 animate-spin" />
-                          <span>Đang bóc tách...</span>
+                          <span>Đang phân tích...</span>
                         </>
                       ) : (
                         <>
-                          <Sparkles className="h-4 w-4 text-amber-300" />
-                          <span>Phân tách câu hỏi thông minh</span>
+                          <Sparkles className="h-4 w-4" />
+                          <span>Phân tách câu hỏi</span>
                         </>
                       )}
                     </button>
@@ -1039,57 +1081,64 @@ export default function WordToFormCreator({
           /* SECTION 2: INTERACTIVE PARSED QUESTION EDITOR */
           <motion.div
             key="parsed-editor"
-            initial={{ opacity: 0, scale: 0.98 }}
+            initial={{ opacity: 0, scale: 0.99 }}
             animate={{ opacity: 1, scale: 1 }}
-            exit={{ opacity: 0, scale: 0.98 }}
+            exit={{ opacity: 0, scale: 0.99 }}
             className="space-y-6"
           >
             {/* Header controls metadata */}
-            <div className="bg-white rounded-3xl border border-slate-200 p-6 shadow-sm space-y-4">
-              <div className="flex justify-between items-center pb-2 border-b border-slate-100">
-                <span className="text-[10px] uppercase font-sans font-black tracking-widest text-slate-400">Thiết lập Biểu mẫu</span>
+            <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-6 shadow-[var(--shadow-card)] space-y-4">
+              <div className="flex flex-wrap justify-between items-center gap-2 pb-3 border-b border-slate-100">
+                <span className="text-xs font-bold text-[#172B3A]">Thông tin chung của Biểu mẫu</span>
                 <button
+                  type="button"
                   onClick={handleReset}
-                  className="text-[11px] font-bold text-slate-500 hover:text-rose-600 hover:bg-rose-50 px-3 py-1.5 rounded-xl transition-all"
+                  className="min-h-[36px] text-xs font-semibold text-red-600 hover:bg-red-50 px-3 py-1.5 rounded-lg transition-colors cursor-pointer"
                 >
-                  Xóa đi làm lại
+                  Chọn lại nguồn khác
                 </button>
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div className="space-y-1.5">
-                  <label className="text-[11px] font-bold text-slate-500">Tiêu đề Biểu mẫu (Forms)</label>
+                  <label className="text-xs font-semibold text-[#64748B] block">
+                    Tiêu đề Biểu mẫu (Forms)
+                  </label>
                   <input
                     type="text"
                     value={parsedTitle}
-                    onChange={e => setParsedTitle(e.target.value)}
+                    onChange={(e) => setParsedTitle(e.target.value)}
                     placeholder="Nhập tiêu đề biểu mẫu"
-                    className="w-full px-4 py-2.5 border border-slate-200 rounded-xl text-xs font-bold text-slate-800 bg-slate-50/50 focus:bg-white focus:outline-hidden focus:ring-2 focus:ring-indigo-500/20"
+                    className="w-full min-h-[42px] px-3.5 py-2 border border-slate-200 rounded-xl text-xs sm:text-sm font-semibold text-[#172B3A] bg-[#F8FAFC] focus:bg-white focus:outline-none focus:border-[#0F766E]"
                   />
                 </div>
                 <div className="space-y-1.5">
-                  <label className="text-[11px] font-bold text-slate-500">Mô tả chi tiết</label>
+                  <label className="text-xs font-semibold text-[#64748B] block">Mô tả chi tiết</label>
                   <input
                     type="text"
                     value={parsedDesc}
-                    onChange={e => setParsedDesc(e.target.value)}
+                    onChange={(e) => setParsedDesc(e.target.value)}
                     placeholder="Nhập mô tả biểu mẫu ngắn"
-                    className="w-full px-4 py-2.5 border border-slate-200 rounded-xl text-xs font-medium text-slate-650 bg-slate-50/50 focus:bg-white focus:outline-hidden focus:ring-2 focus:ring-indigo-500/20"
+                    className="w-full min-h-[42px] px-3.5 py-2 border border-slate-200 rounded-xl text-xs sm:text-sm font-medium text-[#172B3A] bg-[#F8FAFC] focus:bg-white focus:outline-none focus:border-[#0F766E]"
                   />
                 </div>
               </div>
             </div>
 
             {/* Quiz scoring configuration card */}
-            <div className="bg-gradient-to-r from-indigo-50 to-blue-50/40 border border-indigo-200/50 rounded-3xl p-6 shadow-xs space-y-4">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center space-x-2.5">
-                  <div className="p-2 bg-indigo-600 text-white rounded-xl shadow-xs">
+            <div className="bg-[#F0FDFA] border border-[#CCFBF1] rounded-2xl p-4 sm:p-6 shadow-[var(--shadow-card)] space-y-4">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <div className="p-2 bg-[#0F766E] text-white rounded-xl shrink-0">
                     <CheckCircle2 className="h-4.5 w-4.5" />
                   </div>
                   <div>
-                    <h3 className="font-sans font-black text-xs uppercase text-indigo-950 tracking-tight">Kích hoạt chế độ Tính điểm / Bài kiểm tra (Quiz Mode)</h3>
-                    <p className="text-[10px] text-indigo-600 font-medium">Biến biểu mẫu của bạn thành một bài thi thử tự động chấm điểm và cấu hình trọng số.</p>
+                    <h3 className="font-display font-bold text-sm text-[#172B3A]">
+                      Chế độ Bài kiểm tra / Tính điểm (Quiz Mode)
+                    </h3>
+                    <p className="text-xs text-[#64748B] mt-0.5">
+                      Bật chế độ tự động chấm điểm và gán đáp án đúng cho từng câu hỏi.
+                    </p>
                   </div>
                 </div>
                 <label className="relative inline-flex items-center cursor-pointer select-none shrink-0">
@@ -1099,7 +1148,7 @@ export default function WordToFormCreator({
                     onChange={(e) => setIsQuizMode(e.target.checked)}
                     className="sr-only peer"
                   />
-                  <div className="w-11 h-6 bg-slate-200 rounded-full peer peer-focus:ring-2 peer-focus:ring-indigo-500/20 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-0.5 after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-indigo-600"></div>
+                  <div className="w-11 h-6 bg-slate-300 rounded-full peer peer-focus:ring-2 peer-focus:ring-[#14B8A6]/30 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-0.5 after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-[#0F766E]" />
                 </label>
               </div>
 
@@ -1107,18 +1156,20 @@ export default function WordToFormCreator({
                 <motion.div
                   initial={{ opacity: 0, height: 0 }}
                   animate={{ opacity: 1, height: 'auto' }}
-                  className="pt-3 border-t border-indigo-100/60 grid grid-cols-1 md:grid-cols-2 gap-4 text-xs"
+                  className="pt-3 border-t border-[#CCFBF1] grid grid-cols-1 md:grid-cols-2 gap-4 text-xs"
                 >
                   <div className="space-y-1.5 text-left">
-                    <label className="text-[11px] font-bold text-slate-500 block">Chế độ phân phối điểm số:</label>
+                    <label className="text-xs font-semibold text-[#172B3A] block">
+                      Cách phân bổ điểm số:
+                    </label>
                     <div className="grid grid-cols-3 gap-2">
                       <button
                         type="button"
                         onClick={() => setQuizScoreMode('manual')}
-                        className={`py-2 px-3 rounded-xl border font-bold text-center transition-all cursor-pointer ${
+                        className={`min-h-[38px] py-2 px-2.5 rounded-xl border font-semibold text-center transition-colors cursor-pointer ${
                           quizScoreMode === 'manual'
-                            ? 'bg-indigo-600 text-white border-indigo-600 shadow-md shadow-indigo-600/10 scale-[1.01]'
-                            : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                            ? 'bg-[#0F766E] text-white border-[#0F766E]'
+                            : 'bg-white border-slate-200 text-[#64748B] hover:text-[#172B3A]'
                         }`}
                       >
                         Thủ công
@@ -1126,10 +1177,10 @@ export default function WordToFormCreator({
                       <button
                         type="button"
                         onClick={() => setQuizScoreMode('fixed')}
-                        className={`py-2 px-3 rounded-xl border font-bold text-center transition-all cursor-pointer ${
+                        className={`min-h-[38px] py-2 px-2.5 rounded-xl border font-semibold text-center transition-colors cursor-pointer ${
                           quizScoreMode === 'fixed'
-                            ? 'bg-indigo-600 text-white border-indigo-600 shadow-md shadow-indigo-600/10 scale-[1.01]'
-                            : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                            ? 'bg-[#0F766E] text-white border-[#0F766E]'
+                            : 'bg-white border-slate-200 text-[#64748B] hover:text-[#172B3A]'
                         }`}
                       >
                         Đồng đều
@@ -1137,10 +1188,10 @@ export default function WordToFormCreator({
                       <button
                         type="button"
                         onClick={() => setQuizScoreMode('equal')}
-                        className={`py-2 px-3 rounded-xl border font-bold text-center transition-all cursor-pointer ${
+                        className={`min-h-[38px] py-2 px-2.5 rounded-xl border font-semibold text-center transition-colors cursor-pointer ${
                           quizScoreMode === 'equal'
-                            ? 'bg-indigo-600 text-white border-indigo-600 shadow-md shadow-indigo-600/10 scale-[1.01]'
-                            : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                            ? 'bg-[#0F766E] text-white border-[#0F766E]'
+                            : 'bg-white border-slate-200 text-[#64748B] hover:text-[#172B3A]'
                         }`}
                       >
                         Chia đều
@@ -1151,40 +1202,50 @@ export default function WordToFormCreator({
                   <div className="flex items-end">
                     {quizScoreMode === 'fixed' && (
                       <div className="space-y-1.5 w-full text-left">
-                        <label className="text-[11px] font-bold text-slate-500">Số điểm cố định cho mỗi câu:</label>
-                        <div className="flex items-center space-x-2">
+                        <label className="text-xs font-semibold text-[#172B3A] block">
+                          Số điểm cố định mỗi câu:
+                        </label>
+                        <div className="flex items-center gap-2.5">
                           <input
                             type="number"
                             min="1"
                             value={fixedPointsValue}
                             onChange={(e) => setFixedPointsValue(Math.max(1, Number(e.target.value)))}
-                            className="w-24 px-3 py-2 border border-slate-200 rounded-xl font-bold text-xs text-slate-800 bg-white"
+                            className="w-24 min-h-[38px] px-3 py-1.5 border border-slate-200 rounded-xl font-bold font-mono tabular-nums text-xs text-[#172B3A] bg-white"
                           />
-                          <span className="text-slate-500 font-medium font-sans">điểm / câu (Ý kiến tổng: {fixedPointsValue * questions.length} điểm)</span>
+                          <span className="text-[#64748B] font-medium tabular-nums">
+                            điểm/câu (Tổng: {fixedPointsValue * questions.length}đ)
+                          </span>
                         </div>
                       </div>
                     )}
 
                     {quizScoreMode === 'equal' && (
                       <div className="space-y-1.5 w-full text-left">
-                        <label className="text-[11px] font-bold text-slate-500 block">Tổng quỹ điểm mục tiêu:</label>
-                        <div className="flex items-center space-x-2">
+                        <label className="text-xs font-semibold text-[#172B3A] block">
+                          Tổng thang điểm mục tiêu:
+                        </label>
+                        <div className="flex items-center gap-2.5">
                           <input
                             type="number"
                             min="1"
                             value={totalQuizPoints}
                             onChange={(e) => setTotalQuizPoints(Math.max(1, Number(e.target.value)))}
-                            className="w-24 px-3 py-2 border border-slate-200 rounded-xl font-bold text-xs text-slate-800 bg-white"
+                            className="w-24 min-h-[38px] px-3 py-1.5 border border-slate-200 rounded-xl font-bold font-mono tabular-nums text-xs text-[#172B3A] bg-white"
                           />
-                          <span className="text-slate-500 font-medium font-sans">điểm tổng (Khoảng: {parseFloat((totalQuizPoints / (questions.length || 1)).toFixed(1))}đ / câu)</span>
+                          <span className="text-[#64748B] font-medium tabular-nums">
+                            điểm (TB: {parseFloat((totalQuizPoints / (questions.length || 1)).toFixed(1))}đ/câu)
+                          </span>
                         </div>
                       </div>
                     )}
 
                     {quizScoreMode === 'manual' && (
-                      <div className="p-3 bg-indigo-50/50 rounded-xl border border-indigo-100/60 flex items-center space-x-2 w-full text-left">
-                        <Sparkles className="h-4 w-4 text-indigo-600 animate-pulse shrink-0" />
-                        <span className="text-[10px] text-indigo-950 font-medium leading-tight block">Bạn có thể tự ý đặt điểm số riêng biệt cho từng câu trực tiếp tại các thẻ câu hỏi bên dưới.</span>
+                      <div className="p-3 bg-white rounded-xl border border-[#CCFBF1] flex items-center gap-2 w-full text-left">
+                        <Sparkles className="h-4 w-4 text-[#0F766E] shrink-0" />
+                        <span className="text-xs text-[#172B3A] font-medium leading-snug">
+                          Bạn có thể chỉnh điểm riêng cho từng câu hỏi ở danh sách bên dưới.
+                        </span>
                       </div>
                     )}
                   </div>
@@ -1194,14 +1255,19 @@ export default function WordToFormCreator({
 
             {/* List of Questions */}
             <div className="space-y-4">
-              <div className="flex justify-between items-center px-2">
-                <div className="flex items-center space-x-2">
-                  <h3 className="font-sans font-bold text-sm text-slate-800 uppercase tracking-tight">Danh sách câu hỏi bóc tách </h3>
-                  <span className="bg-slate-100 text-slate-600 px-2.5 py-0.5 rounded-full text-[10px] font-bold">{questions.length} câu</span>
+              <div className="flex flex-wrap justify-between items-center gap-3 px-1">
+                <div className="flex items-center gap-2">
+                  <h3 className="font-display font-bold text-base text-[#172B3A]">
+                    Danh sách câu hỏi đã bóc tách
+                  </h3>
+                  <span className="bg-[#F0FDFA] text-[#0F766E] border border-[#CCFBF1] px-2.5 py-0.5 rounded-lg text-xs font-semibold tabular-nums">
+                    {questions.length} câu
+                  </span>
                 </div>
                 <button
+                  type="button"
                   onClick={handleAddBlankQuestion}
-                  className="px-3.5 py-2 border border-dashed border-indigo-200 hover:border-indigo-400 bg-indigo-50/30 hover:bg-indigo-100 text-indigo-700 rounded-xl font-sans text-xs font-bold flex items-center space-x-1.5 transition-all text-left cursor-pointer"
+                  className="min-h-[40px] px-3.5 py-2 border border-dashed border-[#0F766E] bg-[#F0FDFA]/60 hover:bg-[#F0FDFA] text-[#0F766E] rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
                 >
                   <Plus className="h-4 w-4" />
                   <span>Thêm câu hỏi mới</span>
@@ -1209,93 +1275,104 @@ export default function WordToFormCreator({
               </div>
 
               {questions.length === 0 ? (
-                <div className="bg-white border-2 border-dashed border-slate-200 p-10 rounded-3xl text-center space-y-2">
+                <div className="bg-white border border-dashed border-slate-300 p-10 rounded-2xl text-center space-y-2">
                   <AlertCircle className="h-8 w-8 text-slate-400 mx-auto" />
-                  <p className="font-bold text-slate-700 text-sm">Chưa có câu hỏi nào trong danh sách</p>
-                  <p className="text-slate-400 text-xs">Vui lòng click nút thêm câu hỏi hoặc dán lại Word.</p>
+                  <p className="font-semibold text-[#172B3A] text-sm">Chưa có câu hỏi nào trong danh sách</p>
+                  <p className="text-[#64748B] text-xs">
+                    Hãy bấm "Thêm câu hỏi mới" hoặc quay lại tải tệp Word khác.
+                  </p>
                 </div>
               ) : (
                 questions.map((q, qIdx) => (
-                  <div 
+                  <div
                     key={q.id}
-                    className="bg-white border border-slate-200 rounded-3xl p-6 shadow-xs relative hover:shadow-md hover:border-indigo-100 transition-all text-left"
+                    className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 shadow-[var(--shadow-card)] hover:border-[#14B8A6] transition-colors text-left"
                   >
                     <div className="flex flex-col lg:flex-row gap-4 items-start justify-between">
-                      {/* Left: Input title & Options */}
-                      <div className="flex-1 w-full space-y-4">
-                        <div className="flex items-start space-x-3">
-                          <span className="font-sans font-black text-xs text-indigo-700 bg-indigo-50 px-2.5 py-1.5 rounded-xl border border-indigo-100">
+                      {/* Left: Title & Options */}
+                      <div className="flex-1 w-full space-y-3.5 min-w-0">
+                        <div className="flex items-start gap-3">
+                          <span className="font-mono tabular-nums font-bold text-xs text-[#0F766E] bg-[#F0FDFA] px-2.5 py-1.5 rounded-lg border border-[#CCFBF1] shrink-0">
                             {qIdx + 1}
                           </span>
                           <input
                             type="text"
                             value={q.title}
-                            onChange={e => handleUpdateQuestionTitle(q.id, e.target.value)}
-                            className="w-full font-bold text-xs text-slate-800 focus:outline-hidden focus:border-b focus:border-slate-400 py-1"
+                            onChange={(e) => handleUpdateQuestionTitle(q.id, e.target.value)}
+                            className="w-full font-semibold text-xs sm:text-sm text-[#172B3A] focus:outline-none border-b border-transparent focus:border-[#0F766E] py-1"
                             placeholder="Nhập nội dung câu hỏi..."
                           />
                         </div>
 
-                        {/* Options editor if choice type */}
                         {['MULTIPLE_CHOICE', 'CHECKBOX', 'DROP_DOWN'].includes(q.type) && (
-                          <div className="pl-11 space-y-2">
-                            <span className="text-[10px] uppercase font-black text-slate-500 tracking-wider">Các sự lựa chọn đáp án:</span>
+                          <div className="pl-0 sm:pl-10 space-y-2">
+                            <span className="text-xs font-semibold text-[#64748B] block">
+                              Các lựa chọn đáp án:
+                            </span>
                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                               {q.options.map((opt, oIdx) => (
-                                <div key={oIdx} className="flex items-center space-x-2 border border-slate-100 rounded-xl px-3 py-1.5 bg-slate-50/30 group">
-                                  <div className="w-1.5 h-1.5 rounded-full bg-slate-350 shrink-0"></div>
+                                <div
+                                  key={oIdx}
+                                  className="flex items-center gap-2 border border-slate-200 rounded-xl px-3 py-2 bg-[#F8FAFC] group"
+                                >
+                                  <div className="w-2 h-2 rounded-full bg-slate-300 shrink-0" />
                                   <input
                                     type="text"
                                     value={opt}
-                                    onChange={e => handleEditOption(q.id, oIdx, e.target.value)}
-                                    className="flex-1 text-[11px] font-sans font-medium text-slate-700 focus:outline-hidden bg-transparent"
+                                    onChange={(e) => handleEditOption(q.id, oIdx, e.target.value)}
+                                    className="flex-1 min-w-0 text-xs font-medium text-[#172B3A] focus:outline-none bg-transparent"
                                   />
                                   <button
+                                    type="button"
                                     onClick={() => handleRemoveOption(q.id, oIdx)}
-                                    className="opacity-0 group-hover:opacity-100 hover:text-rose-600 transition-opacity p-0.5"
+                                    className="sm:opacity-0 sm:group-hover:opacity-100 text-slate-400 hover:text-red-600 transition-opacity p-1 cursor-pointer"
+                                    title="Xóa lựa chọn"
+                                    aria-label="Xóa lựa chọn"
                                   >
-                                    <Trash2 className="h-3 w-3" />
+                                    <Trash2 className="h-3.5 w-3.5" />
                                   </button>
                                 </div>
                               ))}
                             </div>
                             <button
+                              type="button"
                               onClick={() => handleAddOption(q.id)}
-                              className="text-[10px] font-sans font-bold text-indigo-600 hover:text-indigo-800 flex items-center space-x-1 pl-1 mt-1.5"
+                              className="min-h-[34px] text-xs font-semibold text-[#0F766E] hover:text-[#0D5E58] inline-flex items-center gap-1 pt-1 cursor-pointer"
                             >
-                              <Plus className="h-3 w-3" />
+                              <Plus className="h-3.5 w-3.5" />
                               <span>Thêm lựa chọn đáp án</span>
                             </button>
                           </div>
                         )}
 
-                        {/* Quiz mode score config for this single question card */}
                         {isQuizMode && (
-                          <div className="pl-11 pt-3 border-t border-slate-100 mt-4 flex flex-wrap gap-4 items-center text-xs">
-                            <div className="flex items-center space-x-2">
-                              <span className="text-[10px] uppercase font-black text-slate-500 tracking-wider">Điểm số:</span>
+                          <div className="pl-0 sm:pl-10 pt-3 border-t border-slate-100 flex flex-wrap gap-3 items-center text-xs">
+                            <div className="flex items-center gap-2">
+                              <span className="text-xs font-semibold text-[#64748B]">Điểm số:</span>
                               {quizScoreMode === 'manual' ? (
                                 <input
                                   type="number"
                                   min="0"
                                   value={q.points !== undefined ? q.points : 1}
-                                  onChange={e => handleUpdatePoints(q.id, Number(e.target.value))}
-                                  className="w-16 px-2 py-1 text-xs font-bold border border-slate-200 rounded-xl text-slate-800 bg-slate-50/50 focus:bg-white text-center"
+                                  onChange={(e) => handleUpdatePoints(q.id, Number(e.target.value))}
+                                  className="w-16 min-h-[34px] px-2 py-1 text-xs font-bold font-mono tabular-nums border border-slate-200 rounded-lg text-[#172B3A] bg-[#F8FAFC] focus:bg-white text-center"
                                 />
                               ) : (
-                                <span className="bg-indigo-50 text-indigo-700 font-extrabold text-xs px-2.5 py-1 rounded-xl border border-indigo-100 shadow-xs">
+                                <span className="bg-[#F0FDFA] text-[#0F766E] font-mono tabular-nums font-bold text-xs px-2.5 py-1 rounded-lg border border-[#CCFBF1]">
                                   {getQuestionPoints(q)}đ
                                 </span>
                               )}
                             </div>
 
                             {['MULTIPLE_CHOICE', 'CHECKBOX', 'DROP_DOWN'].includes(q.type) ? (
-                              <div className="flex items-center space-x-2 flex-grow min-w-[180px]">
-                                <span className="text-[10px] uppercase font-black text-slate-500 tracking-wider shrink-0">Đáp án đúng:</span>
+                              <div className="flex items-center gap-2 flex-1 min-w-[200px]">
+                                <span className="text-xs font-semibold text-[#64748B] shrink-0">
+                                  Đáp án đúng:
+                                </span>
                                 <select
                                   value={q.correctAnswer || ''}
-                                  onChange={e => handleUpdateCorrectAnswer(q.id, e.target.value)}
-                                  className="text-xs font-bold text-slate-700 border border-slate-200 bg-white rounded-xl py-1.5 px-3.5 cursor-pointer max-w-xs truncate focus:outline-hidden"
+                                  onChange={(e) => handleUpdateCorrectAnswer(q.id, e.target.value)}
+                                  className="min-h-[36px] text-xs font-semibold text-[#172B3A] border border-slate-200 bg-white rounded-xl py-1.5 px-3 cursor-pointer flex-1 max-w-xs truncate focus:outline-none focus:border-[#0F766E]"
                                 >
                                   <option value="">-- Chọn đáp án đúng --</option>
                                   {q.options.map((opt, oIdx) => (
@@ -1306,14 +1383,16 @@ export default function WordToFormCreator({
                                 </select>
                               </div>
                             ) : (
-                              <div className="flex items-center space-x-2 flex-grow">
-                                <span className="text-[10px] uppercase font-black text-slate-500 tracking-wider shrink-0">Từ khóa đáp án đúng:</span>
+                              <div className="flex items-center gap-2 flex-1 min-w-[200px]">
+                                <span className="text-xs font-semibold text-[#64748B] shrink-0">
+                                  Từ khóa đáp án:
+                                </span>
                                 <input
                                   type="text"
                                   value={q.correctAnswer || ''}
-                                  onChange={e => handleUpdateCorrectAnswer(q.id, e.target.value)}
+                                  onChange={(e) => handleUpdateCorrectAnswer(q.id, e.target.value)}
                                   placeholder="Nhập từ khóa đáp án đúng"
-                                  className="flex-1 px-3 py-1.5 border border-slate-200 rounded-xl text-xs font-bold text-slate-800 bg-white focus:outline-hidden"
+                                  className="flex-1 min-h-[36px] px-3 py-1.5 border border-slate-200 rounded-xl text-xs font-medium text-[#172B3A] bg-white focus:outline-none focus:border-[#0F766E]"
                                 />
                               </div>
                             )}
@@ -1322,43 +1401,45 @@ export default function WordToFormCreator({
                       </div>
 
                       {/* Right: Controls block */}
-                      <div className="w-full lg:w-auto flex flex-row lg:flex-col gap-2 shrink-0 md:justify-end border-t lg:border-t-0 border-slate-100 pt-3 lg:pt-0">
-                        {/* Selector type */}
+                      <div className="w-full lg:w-48 flex flex-row lg:flex-col gap-2 shrink-0 border-t lg:border-t-0 border-slate-100 pt-3 lg:pt-0">
                         <div className="flex-1 lg:flex-initial">
-                          <label className="text-[10px] font-semibold text-slate-400 block lg:hidden pb-1">Kiểu</label>
                           <select
                             value={q.type}
-                            onChange={e => handleUpdateQuestionType(q.id, e.target.value as ParsedQuestion['type'])}
-                            className="text-xs font-bold text-slate-700 border border-slate-200 bg-white rounded-xl py-2 px-3 w-full lg:w-44 focus:outline-hidden"
+                            onChange={(e) =>
+                              handleUpdateQuestionType(q.id, e.target.value as ParsedQuestion['type'])
+                            }
+                            className="min-h-[38px] text-xs font-semibold text-[#172B3A] border border-slate-200 bg-[#F8FAFC] rounded-xl py-2 px-3 w-full focus:outline-none focus:border-[#0F766E] cursor-pointer"
                           >
-                            <option value="TEXT">Trả lời ngắn (Text)</option>
-                            <option value="PARAGRAPH">Đoạn văn dài (Paragraph)</option>
-                            <option value="MULTIPLE_CHOICE">Trắc nghiệm (Một lựa chọn)</option>
-                            <option value="CHECKBOX">Hộp kiểm (Nhiều lựa chọn)</option>
-                            <option value="DROP_DOWN">Danh sách thả xuống (Dropdown)</option>
+                            <option value="TEXT">Trả lời ngắn</option>
+                            <option value="PARAGRAPH">Đoạn văn dài</option>
+                            <option value="MULTIPLE_CHOICE">Trắc nghiệm (1 chọn)</option>
+                            <option value="CHECKBOX">Hộp kiểm (Nhiều chọn)</option>
+                            <option value="DROP_DOWN">Danh sách thả xuống</option>
                           </select>
                         </div>
 
-                        {/* Controls */}
-                        <div className="flex items-center space-x-2 mt-auto">
+                        <div className="flex items-center justify-end gap-2">
                           <button
+                            type="button"
                             onClick={() => handleToggleRequired(q.id)}
-                            className={`px-3 py-2 rounded-xl text-[10px] font-bold border transition-colors flex items-center space-x-1 cursor-pointer ${
-                              q.required 
-                                ? 'bg-amber-100 text-amber-800 border-amber-300 font-extrabold' 
-                                : 'bg-slate-50 text-slate-500 border-slate-200 hover:bg-slate-100'
+                            className={`min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors flex items-center gap-1 cursor-pointer ${
+                              q.required
+                                ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                : 'bg-white text-[#64748B] border-slate-200 hover:bg-slate-50'
                             }`}
                           >
                             <span>Bắt buộc</span>
-                            {q.required && <Check className="h-2.5 w-2.5" />}
+                            {q.required && <Check className="h-3.5 w-3.5" />}
                           </button>
 
                           <button
+                            type="button"
                             onClick={() => handleDeleteQuestion(q.id)}
-                            className="p-2 border border-slate-200 hover:border-rose-200 text-slate-400 hover:text-rose-600 bg-slate-50 hover:bg-rose-50 rounded-xl transition-all cursor-pointer"
+                            className="min-h-[38px] min-w-[38px] flex items-center justify-center border border-slate-200 hover:border-red-200 text-slate-400 hover:text-red-600 bg-white hover:bg-red-50 rounded-xl transition-colors cursor-pointer"
                             title="Xóa câu hỏi này"
+                            aria-label="Xóa câu hỏi này"
                           >
-                            <Trash2 className="h-3.5 w-3.5" />
+                            <Trash2 className="h-4 w-4" />
                           </button>
                         </div>
                       </div>
@@ -1368,76 +1449,77 @@ export default function WordToFormCreator({
               )}
             </div>
 
-            {/* Automation parameters set up */}
-            <div className="bg-indigo-950/95 text-white rounded-3xl p-6 border border-indigo-900/40 shadow-md">
-              <h4 className="text-xs uppercase font-sans font-black tracking-wider text-indigo-300 mb-4 flex items-center space-x-2">
-                <Settings className="h-4 w-4" />
-                <span>Phương thức kết xuất & Liên kết tự động</span>
+            {/* Automation export & linking panel (MEDFORM Navy Theme) */}
+            <div className="bg-[#101B2D] text-white rounded-2xl p-5 sm:p-6 border border-slate-800 shadow-lg space-y-4">
+              <h4 className="text-sm font-display font-bold text-[#14B8A6] flex items-center gap-2">
+                <Settings className="h-4.5 w-4.5" />
+                <span>Phương thức khởi tạo &amp; Liên kết Google Sheets</span>
               </h4>
 
               <div className="space-y-4">
-                {/* Switch Apps Script URL if preloaded */}
                 {globalAppsScriptUrl ? (
-                  <div className="bg-indigo-900/40 border border-indigo-800/40 p-4 rounded-2xl flex items-start space-x-3">
+                  <div className="bg-slate-900/70 border border-slate-700/80 p-4 rounded-xl flex items-start gap-3">
                     <input
                       type="checkbox"
                       id="use-apps-script-cb"
                       checked={useAppsScript}
-                      onChange={e => setUseAppsScript(e.target.checked)}
-                      className="mt-1 h-4 w-4 rounded-sm border-indigo-700 text-indigo-650 focus:ring-indigo-500 shrink-0"
+                      onChange={(e) => setUseAppsScript(e.target.checked)}
+                      className="mt-0.5 h-4 w-4 rounded border-slate-600 text-[#14B8A6] accent-[#14B8A6] shrink-0 cursor-pointer"
                     />
                     <div>
-                      <label htmlFor="use-apps-script-cb" className="font-bold text-xs text-white block cursor-pointer">
-                        Sử dụng Apps Script kích hoạt tự động đồng bộ thực (Khuyên dùng)
+                      <label htmlFor="use-apps-script-cb" className="font-semibold text-xs sm:text-sm text-white block cursor-pointer">
+                        Dùng Google Apps Script để tự động liên kết Form &amp; Sheets ngay (Khuyên dùng)
                       </label>
-                      <span className="text-[10px] text-indigo-300 block mt-1">
-                        Hệ thống sẽ mượn mã Apps Script đã cấu hình của thư mục để liên kết Form trực tiếp tới Sheet Google. Mọi câu trả lời của ứng viên sẽ được đồng bộ gốc ngay khi nộp.
+                      <span className="text-xs text-slate-300 block mt-1 leading-relaxed">
+                        Tự động ghép nối biểu mẫu mới vào bảng tính trong thư mục mà không cần liên kết thủ công.
                       </span>
                     </div>
                   </div>
                 ) : (
-                  <div className="bg-amber-500/10 border border-amber-500/20 p-4 rounded-2xl flex items-start space-x-3">
-                    <AlertCircle className="h-5 w-5 text-amber-400 shrink-0 mt-0.5" />
+                  <div className="bg-amber-500/10 border border-amber-500/30 p-4 rounded-xl flex items-start gap-3">
+                    <AlertCircle className="h-4.5 w-4.5 text-amber-400 shrink-0 mt-0.5" />
                     <div>
-                      <span className="font-bold text-xs text-amber-300 block">
-                        Chưa thiết lập Web App trên Google Apps Script cho thư mục này (Tùy chọn)
+                      <span className="font-semibold text-xs sm:text-sm text-amber-300 block">
+                        Chưa thiết lập Web App Apps Script cho thư mục này (Không bắt buộc)
                       </span>
-                      <span className="text-[10px] text-amber-200/80 block mt-1">
-                        Bạn vẫn có thể bấm nút <strong>"Kích hoạt Tạo Form &amp; Sheet"</strong> ngay bên dưới! Hệ thống sẽ tự động tạo Google Form và tệp Google Sheets trong thư mục này qua Google API. Sau đó bạn chỉ cần vào menu <strong>"Cấu hình Apps Script"</strong> nếu muốn bật đồng bộ tự động hoàn toàn.
+                      <span className="text-xs text-amber-100/80 block mt-1 leading-relaxed">
+                        Hệ thống vẫn tạo Form và Google Sheet qua Google API tiêu chuẩn khi bạn nhấn <strong>Tạo Form &amp; Sheet</strong> bên dưới.
                       </span>
                     </div>
                   </div>
                 )}
 
                 {/* Google Sheet Connection Selector */}
-                <div className="bg-indigo-900/30 border border-indigo-850/50 p-5 rounded-2xl space-y-4">
-                  <div className="flex items-center space-x-2 pb-1 border-b border-indigo-800/30">
-                    <FileSpreadsheet className="h-4.5 w-4.5 text-teal-400" />
-                    <span className="font-bold text-xs text-indigo-200 uppercase tracking-wider">Liên kết Google Trang tính (Sheets)</span>
+                <div className="bg-slate-900/60 border border-slate-700/80 p-4 sm:p-5 rounded-xl space-y-4">
+                  <div className="flex items-center gap-2 pb-2 border-b border-slate-800">
+                    <FileSpreadsheet className="h-4.5 w-4.5 text-[#14B8A6]" />
+                    <span className="font-semibold text-xs sm:text-sm text-white">
+                      Liên kết Google Trang tính (Sheets)
+                    </span>
                   </div>
 
                   {isLoadingSheets ? (
-                    <div className="flex items-center space-x-2 py-2 text-indigo-300">
-                      <Loader2 className="h-4 w-4 animate-spin text-teal-400" />
-                      <span className="text-xs">Đang rà quét Google Sheets trong thư mục...</span>
+                    <div className="flex items-center gap-2 py-2 text-slate-300">
+                      <Loader2 className="h-4 w-4 animate-spin text-[#14B8A6]" />
+                      <span className="text-xs">Đang kiểm tra tệp Google Sheets trong thư mục...</span>
                     </div>
                   ) : existingSheets.length === 1 ? (
-                    /* CASE 1: Exactly 1 sheet found - Auto active link */
                     <div className="space-y-3">
-                      <div className="flex items-start space-x-2.5 bg-teal-500/10 border border-teal-500/20 p-3 rounded-xl">
-                        <Check className="h-4.5 w-4.5 text-teal-400 shrink-0 mt-0.5" />
-                        <div>
-                          <span className="font-bold text-[11px] text-teal-300 block">Phát hiện đúng 1 tệp Google Sheet trong thư mục:</span>
-                          <span className="text-[11px] font-mono text-white block mt-1 truncate bg-indigo-950/40 px-2 py-1 rounded">
+                      <div className="flex items-start gap-2.5 bg-[#0F766E]/20 border border-[#14B8A6]/30 p-3.5 rounded-xl">
+                        <Check className="h-4.5 w-4.5 text-[#14B8A6] shrink-0 mt-0.5" />
+                        <div className="min-w-0 flex-1">
+                          <span className="font-semibold text-xs text-[#14B8A6] block">
+                            Tìm thấy 1 tệp Google Sheet trong thư mục:
+                          </span>
+                          <span className="text-xs font-mono text-white block mt-1 truncate bg-[#101B2D] px-2.5 py-1.5 rounded-lg border border-slate-700">
                             {existingSheets[0].name}
                           </span>
-                          <span className="text-[10px] text-teal-200/80 block mt-1.5">
-                            Hệ thống đã tự động liên kết Form mới này với tệp Sheet sẵn có như yêu cầu.
+                          <span className="text-xs text-slate-300 block mt-1.5">
+                            Biểu mẫu mới sẽ tự động liên kết với tệp Sheet sẵn có này.
                           </span>
                         </div>
                       </div>
 
-                      {/* Option to create new if user wants */}
                       <div className="flex justify-end">
                         <button
                           type="button"
@@ -1445,55 +1527,60 @@ export default function WordToFormCreator({
                             setSheetConnectionMode('create_new');
                             setSelectedSheetId('');
                           }}
-                          className="text-[10px] underline text-indigo-300 hover:text-white cursor-pointer"
+                          className="text-xs underline text-[#14B8A6] hover:text-white cursor-pointer"
                         >
                           Tôi muốn tạo tệp Sheets mới thay thế
                         </button>
                       </div>
                     </div>
                   ) : (
-                    /* CASE 2: 0 sheets or > 1 sheets - Ask */
                     <div className="space-y-3 text-xs leading-relaxed">
                       {existingSheets.length === 0 ? (
                         <div className="space-y-2">
-                          <p className="text-indigo-200 text-[11px]">
-                            Thư mục <span className="font-semibold text-white">"{folderName}"</span> hiện chưa có tệp Google Sheets nào sẵn có.
+                          <p className="text-slate-300">
+                            Thư mục <span className="font-semibold text-white">"{folderName}"</span> chưa có tệp Google Sheets nào.
                           </p>
-                          <div className="p-3 bg-indigo-950/40 rounded-xl border border-indigo-900 flex items-center space-x-2.5">
-                            <span className="inline-block w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
-                            <span className="text-[11px] text-indigo-300">Hệ thống sẽ tự động tạo tệp mới: <strong>{parsedTitle} (Responses)</strong></span>
+                          <div className="p-3 bg-[#101B2D] rounded-xl border border-slate-700 flex items-center gap-2.5">
+                            <Check className="h-4 w-4 text-[#14B8A6] shrink-0" />
+                            <span className="text-slate-200">
+                              Tự động tạo tệp mới: <strong>{parsedTitle} (Responses)</strong>
+                            </span>
                           </div>
                         </div>
                       ) : (
                         <div className="space-y-3">
-                          <p className="text-indigo-200 text-[11px]">
-                            Phát hiện <strong className="text-white bg-indigo-850 px-2 py-0.5 rounded-sm">{existingSheets.length} tệp Google Sheets</strong> trong thư mục của bạn. Bạn muốn liên kết với tệp nào?
+                          <p className="text-slate-300">
+                            Tìm thấy <strong className="text-white">{existingSheets.length} tệp Google Sheets</strong> trong thư mục. Chọn cách liên kết:
                           </p>
 
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                            {/* Option 2a: Create New */}
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                             <button
                               type="button"
                               onClick={() => {
                                 setSheetConnectionMode('create_new');
                                 setSelectedSheetId('');
                               }}
-                              className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                              className={`p-3.5 rounded-xl border text-left transition-colors cursor-pointer ${
                                 sheetConnectionMode === 'create_new'
-                                  ? 'bg-indigo-900/60 border-teal-500 text-white'
-                                  : 'bg-indigo-950/40 border-indigo-900 text-indigo-300 hover:bg-indigo-905/30'
+                                  ? 'bg-[#0F766E]/25 border-[#14B8A6] text-white'
+                                  : 'bg-[#101B2D] border-slate-700 text-slate-300 hover:border-slate-500'
                               }`}
                             >
-                              <div className="flex items-center space-x-2 mb-1">
-                                <div className={`w-3 h-3 rounded-full border flex items-center justify-center ${sheetConnectionMode === 'create_new' ? 'border-teal-400' : 'border-indigo-600'}`}>
-                                  {sheetConnectionMode === 'create_new' && <div className="w-1.5 h-1.5 bg-teal-400 rounded-full"></div>}
+                              <div className="flex items-center gap-2 mb-1">
+                                <div
+                                  className={`w-3.5 h-3.5 rounded-full border flex items-center justify-center ${
+                                    sheetConnectionMode === 'create_new' ? 'border-[#14B8A6]' : 'border-slate-500'
+                                  }`}
+                                >
+                                  {sheetConnectionMode === 'create_new' && (
+                                    <div className="w-2 h-2 bg-[#14B8A6] rounded-full" />
+                                  )}
                                 </div>
-                                <span className="font-bold text-[11px]">Tạo tệp Sheets mới</span>
+                                <span className="font-semibold text-xs">Tạo tệp Sheets mới</span>
                               </div>
-                              <p className="text-[9px] text-indigo-400 leading-tight">Khởi tạo một trang tính đồng bộ câu trả lời độc lập</p>
+                              <p className="text-[11px] text-slate-400">Khởi tạo trang tính riêng cho biểu mẫu mới</p>
                             </button>
 
-                            {/* Option 2b: Link Existing */}
                             <button
                               type="button"
                               onClick={() => {
@@ -1502,33 +1589,40 @@ export default function WordToFormCreator({
                                   setSelectedSheetId(existingSheets[0].id);
                                 }
                               }}
-                              className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                              className={`p-3.5 rounded-xl border text-left transition-colors cursor-pointer ${
                                 sheetConnectionMode === 'link_existing'
-                                  ? 'bg-indigo-900/60 border-teal-500 text-white'
-                                  : 'bg-indigo-950/40 border-indigo-900 text-indigo-300 hover:bg-indigo-905/30'
+                                  ? 'bg-[#0F766E]/25 border-[#14B8A6] text-white'
+                                  : 'bg-[#101B2D] border-slate-700 text-slate-300 hover:border-slate-500'
                               }`}
                             >
-                              <div className="flex items-center space-x-2 mb-1">
-                                <div className={`w-3 h-3 rounded-full border flex items-center justify-center ${sheetConnectionMode === 'link_existing' ? 'border-teal-400' : 'border-indigo-600'}`}>
-                                  {sheetConnectionMode === 'link_existing' && <div className="w-1.5 h-1.5 bg-teal-400 rounded-full"></div>}
+                              <div className="flex items-center gap-2 mb-1">
+                                <div
+                                  className={`w-3.5 h-3.5 rounded-full border flex items-center justify-center ${
+                                    sheetConnectionMode === 'link_existing' ? 'border-[#14B8A6]' : 'border-slate-500'
+                                  }`}
+                                >
+                                  {sheetConnectionMode === 'link_existing' && (
+                                    <div className="w-2 h-2 bg-[#14B8A6] rounded-full" />
+                                  )}
                                 </div>
-                                <span className="font-bold text-[11px]">Chọn Sheets có sẵn</span>
+                                <span className="font-semibold text-xs">Chọn Sheets có sẵn</span>
                               </div>
-                              <p className="text-[9px] text-indigo-400 leading-tight">Ghi danh trực tiếp câu trả lời vào tệp sẵn có</p>
+                              <p className="text-[11px] text-slate-400">Ghi phản hồi vào trang tính đã có trong thư mục</p>
                             </button>
                           </div>
 
-                          {/* Existing Sheets dropdown if chosen */}
                           {sheetConnectionMode === 'link_existing' && (
-                            <div className="space-y-1.5 bg-indigo-950/80 p-3.5 rounded-xl border border-indigo-700/40">
-                              <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block mb-1">Chọn tệp Google Sheets muốn liên kết:</label>
+                            <div className="space-y-1.5 bg-[#101B2D] p-3.5 rounded-xl border border-slate-700">
+                              <label className="text-xs font-semibold text-slate-300 block">
+                                Chọn tệp Google Sheets liên kết:
+                              </label>
                               <select
                                 value={selectedSheetId}
-                                onChange={e => setSelectedSheetId(e.target.value)}
-                                className="w-full bg-indigo-900 border border-slate-700 text-white rounded-lg p-2 text-xs focus:outline-hidden focus:border-teal-400 focus:ring-1 focus:ring-teal-400 font-medium cursor-pointer"
+                                onChange={(e) => setSelectedSheetId(e.target.value)}
+                                className="w-full min-h-[40px] bg-slate-900 border border-slate-600 text-white rounded-lg px-3 py-2 text-xs focus:outline-none focus:border-[#14B8A6] font-medium cursor-pointer"
                               >
-                                {existingSheets.map(s => (
-                                  <option key={s.id} value={s.id} className="bg-indigo-950">
+                                {existingSheets.map((s) => (
+                                  <option key={s.id} value={s.id} className="bg-[#101B2D]">
                                     {s.name}
                                   </option>
                                 ))}
@@ -1541,52 +1635,54 @@ export default function WordToFormCreator({
                   )}
                 </div>
 
-                {/* Companion Spreadsheet creation if REST fallback & create_new is selected */}
                 {!useAppsScript && sheetConnectionMode === 'create_new' && (
-                  <div className="bg-indigo-900/40 border border-indigo-800/40 p-4 rounded-2xl flex items-start space-x-3">
+                  <div className="bg-slate-900/70 border border-slate-700/80 p-4 rounded-xl flex items-start gap-3">
                     <input
                       type="checkbox"
                       id="link-sheet-rest"
                       checked={linkSpreadsheet}
-                      onChange={e => setLinkSpreadsheet(e.target.checked)}
-                      className="mt-1 h-4 w-4 rounded-sm border-indigo-700 text-indigo-600 focus:ring-indigo-500 shrink-0"
+                      onChange={(e) => setLinkSpreadsheet(e.target.checked)}
+                      className="mt-0.5 h-4 w-4 rounded border-slate-600 text-[#14B8A6] accent-[#14B8A6] shrink-0 cursor-pointer"
                     />
                     <div>
-                      <label htmlFor="link-sheet-rest" className="font-bold text-xs text-white block cursor-pointer">
-                        Khởi tạo Companion Spreadsheet và thiết lập các tiêu đề cột tương ứng
+                      <label htmlFor="link-sheet-rest" className="font-semibold text-xs sm:text-sm text-white block cursor-pointer">
+                        Tạo kèm tệp Google Sheets đồng bộ cùng tên
                       </label>
-                      <span className="text-[10px] text-indigo-300 block mt-1">
-                        Tạo đồng thời 1 Sheet rỗng cùng tên để làm đích cho câu trả lời, thiết lập sẵn hàng đầu làm thanh tiêu đề cột khớp với câu hỏi!
+                      <span className="text-xs text-slate-300 block mt-1">
+                        Khởi tạo đồng thời 1 trang tính mới trong thư mục để nhận câu trả lời.
                       </span>
                     </div>
                   </div>
                 )}
 
-                {/* Build trigger button */}
-                <div className="flex justify-between items-center border-t border-indigo-900/60 pt-5 mt-2">
+                <div className="flex flex-col-reverse sm:flex-row justify-between items-stretch sm:items-center gap-3 border-t border-slate-800 pt-4">
                   <button
+                    type="button"
                     onClick={handleReset}
-                    className="text-xs font-bold text-indigo-300 hover:text-white transition-all px-4 py-2 hover:bg-white/5 rounded-xl cursor-pointer"
+                    className="min-h-[44px] text-xs font-semibold text-slate-300 hover:text-white transition-colors px-4 py-2 hover:bg-white/10 rounded-xl cursor-pointer"
                   >
                     Hủy tệp nguồn
                   </button>
                   <button
+                    type="button"
                     onClick={handleCreateAutomationFiles}
                     disabled={isCreating}
-                    className="px-7 py-3 bg-white text-indigo-950 hover:bg-slate-50 cursor-pointer rounded-2xl font-sans text-xs font-black shadow-lg flex items-center space-x-2.5 transition-all disabled:bg-slate-500 disabled:text-slate-350 hover:scale-[1.01] active:scale-100"
+                    className="min-h-[46px] px-6 py-2.5 bg-[#14B8A6] hover:bg-[#0F766E] text-white cursor-pointer rounded-xl text-xs sm:text-sm font-bold shadow-sm flex items-center justify-center gap-2 transition-colors disabled:bg-slate-700 disabled:text-slate-400"
                   >
                     {isCreating ? (
-                      <div className="flex items-center space-x-2 text-left">
-                        <Loader2 className="h-4 w-4 animate-spin text-indigo-700 shrink-0" />
+                      <div className="flex items-center gap-2 text-left">
+                        <Loader2 className="h-4 w-4 animate-spin shrink-0" />
                         <div className="flex flex-col">
-                          <span className="font-bold text-[11px] text-indigo-950">Đang tự động xử lý...</span>
-                          <span className="text-[9.5px] text-indigo-600 font-medium leading-none mt-1 animate-pulse">{creationStage || 'Vui lòng đợi giây lát...'}</span>
+                          <span className="font-semibold text-xs">Đang tạo biểu mẫu...</span>
+                          <span className="text-[11px] text-teal-100 leading-tight">
+                            {creationStage || 'Vui lòng chờ giây lát'}
+                          </span>
                         </div>
                       </div>
                     ) : (
                       <>
-                        <Play className="h-4 w-4 text-indigo-600 shrink-0" />
-                        <span>Kích hoạt Tạo Form & Sheet</span>
+                        <Play className="h-4 w-4 shrink-0" />
+                        <span>Kích hoạt Tạo Form &amp; Sheet</span>
                       </>
                     )}
                   </button>
@@ -1598,45 +1694,49 @@ export default function WordToFormCreator({
           /* SECTION 3: SUCCESS RESULT STATE */
           <motion.div
             key="success-card"
-            initial={{ opacity: 0, y: 15 }}
+            initial={{ opacity: 0, y: 12 }}
             animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -15 }}
-            className="bg-white rounded-3xl border border-teal-200/80 p-8 shadow-sm space-y-7 text-center relative overflow-hidden"
+            exit={{ opacity: 0, y: -12 }}
+            className="bg-white rounded-2xl border border-[#99F6E4] p-6 sm:p-8 shadow-[var(--shadow-card)] space-y-6 text-center relative overflow-hidden"
           >
-            {/* Ambient Background Glow Banner */}
-            <div className="absolute top-0 left-0 right-0 h-2 bg-gradient-to-r from-teal-400 via-emerald-500 to-indigo-600"></div>
-            
-            <div className="py-4 space-y-4">
-              <div className="p-4 bg-emerald-50 text-emerald-600 rounded-full w-fit mx-auto border border-emerald-100 shrink-0 transform scale-110">
-                <CheckCircle2 className="h-9 w-9" />
+            <div className="absolute top-0 left-0 right-0 h-1.5 bg-[#0F766E]" />
+
+            <div className="pt-2 space-y-3">
+              <div className="p-3.5 bg-emerald-50 text-emerald-600 rounded-2xl w-fit mx-auto border border-emerald-200">
+                <CheckCircle2 className="h-8 w-8" />
               </div>
               <div>
-                <h3 className="font-sans font-black tracking-tight text-lg text-emerald-900 uppercase">Khởi tạo và đồng bộ thành công!</h3>
-                <p className="text-slate-500 text-xs mt-1">
-                  Biểu mẫu Google Form và tệp Google Sheets liên kết của bạn đã được lưu tệp trực tiếp trong thư mục Drive.
+                <h3 className="font-display font-bold text-lg sm:text-xl text-[#172B3A]">
+                  Khởi tạo và đồng bộ thành công
+                </h3>
+                <p className="text-[#64748B] text-xs sm:text-sm mt-1">
+                  Google Form và Google Sheets mới đã được lưu trực tiếp trong thư mục Drive của bạn.
                 </p>
               </div>
             </div>
 
-            {/* Quick action buttons list */}
-            <div className="max-w-md mx-auto space-y-3 pt-2">
+            <div className="max-w-md mx-auto space-y-2.5">
               {creationResult.formEditUrl && (
                 <a
                   href={creationResult.formEditUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="flex items-center justify-between px-5 py-4 border border-slate-200 rounded-2xl hover:border-indigo-400 hover:bg-slate-50/50 transition-all text-left font-sans group"
+                  className="flex items-center justify-between px-4 py-3.5 border border-slate-200 rounded-xl hover:border-[#0F766E] hover:bg-[#F8FAFC] transition-colors text-left group"
                 >
-                  <div className="flex items-center space-x-3">
-                    <div className="p-2.5 bg-indigo-50 text-indigo-600 rounded-xl">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="p-2 bg-[#F0FDFA] text-[#0F766E] rounded-lg shrink-0">
                       <FileText className="h-5 w-5" />
                     </div>
-                    <div>
-                      <span className="font-bold text-xs text-slate-850 block">Mở chỉnh sửa Google Form</span>
-                      <span className="text-[10px] text-slate-400">Xem và sửa đổi các câu hỏi trên giao diện Google</span>
+                    <div className="min-w-0">
+                      <span className="font-semibold text-xs sm:text-sm text-[#172B3A] block">
+                        Mở chỉnh sửa Google Form
+                      </span>
+                      <span className="text-xs text-[#64748B] truncate block">
+                        Kiểm tra và chỉnh sửa câu hỏi trên Google Forms
+                      </span>
                     </div>
                   </div>
-                  <ChevronRight className="h-4 w-4 text-slate-400 group-hover:text-indigo-600 group-hover:translate-x-1 transition-all" />
+                  <ChevronRight className="h-4 w-4 text-slate-400 group-hover:text-[#0F766E] shrink-0" />
                 </a>
               )}
 
@@ -1645,18 +1745,22 @@ export default function WordToFormCreator({
                   href={creationResult.formResponseUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="flex items-center justify-between px-5 py-4 border border-slate-200 rounded-2xl hover:border-indigo-400 hover:bg-slate-50/50 transition-all text-left font-sans group"
+                  className="flex items-center justify-between px-4 py-3.5 border border-slate-200 rounded-xl hover:border-[#2563EB] hover:bg-[#F8FAFC] transition-colors text-left group"
                 >
-                  <div className="flex items-center space-x-3">
-                    <div className="p-2.5 bg-amber-50 rounded-xl">
-                      <Eye className="h-5 w-5 text-amber-500" />
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="p-2 bg-blue-50 text-[#2563EB] rounded-lg shrink-0">
+                      <Eye className="h-5 w-5" />
                     </div>
-                    <div>
-                      <span className="font-bold text-xs text-slate-850 block">Mở link điền gửi câu trả lời</span>
-                      <span className="text-[10px] text-slate-400">Gửi liên kết công khai này cho ứng viên / nhân viên điền tin</span>
+                    <div className="min-w-0">
+                      <span className="font-semibold text-xs sm:text-sm text-[#172B3A] block">
+                        Mở liên kết gửi phản hồi
+                      </span>
+                      <span className="text-xs text-[#64748B] truncate block">
+                        Gửi link này cho người tham gia khảo sát
+                      </span>
                     </div>
                   </div>
-                  <ChevronRight className="h-4 w-4 text-slate-400 group-hover:text-indigo-600 group-hover:translate-x-1 transition-all" />
+                  <ChevronRight className="h-4 w-4 text-slate-400 group-hover:text-[#2563EB] shrink-0" />
                 </a>
               )}
 
@@ -1665,71 +1769,69 @@ export default function WordToFormCreator({
                   href={creationResult.sheetUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="flex items-center justify-between px-5 py-4 border border-slate-200 rounded-2xl hover:border-emerald-400 hover:bg-slate-50/50 transition-all text-left font-sans group"
+                  className="flex items-center justify-between px-4 py-3.5 border border-slate-200 rounded-xl hover:border-emerald-500 hover:bg-[#F8FAFC] transition-colors text-left group"
                 >
-                  <div className="flex items-center space-x-3">
-                    <div className="p-2.5 bg-emerald-50 text-emerald-600 rounded-xl">
-                      <FileSpreadsheet className="h-5 w-5 text-emerald-600" />
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="p-2 bg-emerald-50 text-emerald-600 rounded-lg shrink-0">
+                      <FileSpreadsheet className="h-5 w-5" />
                     </div>
-                    <div>
-                      <span className="font-bold text-xs text-slate-850 block">Mở tệp Google Sheets đồng bộ</span>
-                      <span className="text-[10px] text-slate-400">Truy cập dữ liệu thô câu trả lời trong cùng một Sheet</span>
+                    <div className="min-w-0">
+                      <span className="font-semibold text-xs sm:text-sm text-[#172B3A] block">
+                        Mở tệp Google Sheets liên kết
+                      </span>
+                      <span className="text-xs text-[#64748B] truncate block">
+                        Xem bảng tính tiếp nhận câu trả lời
+                      </span>
                     </div>
                   </div>
-                  <ChevronRight className="h-4 w-4 text-slate-400 group-hover:text-emerald-600 group-hover:translate-x-1 transition-all" />
+                  <ChevronRight className="h-4 w-4 text-slate-400 group-hover:text-emerald-600 shrink-0" />
                 </a>
               )}
             </div>
 
             {creationResult.wasFallback && (
-              <div className="max-w-md mx-auto bg-emerald-50/50 border border-emerald-200/80 rounded-2xl p-5 text-left space-y-3 mt-4 text-xs font-sans">
-                <div className="flex items-start space-x-3">
+              <div className="max-w-md mx-auto bg-emerald-50/70 border border-emerald-200 rounded-xl p-4 sm:p-5 text-left space-y-3 text-xs">
+                <div className="flex items-start gap-2.5">
                   <CheckCircle2 className="h-5 w-5 text-emerald-600 shrink-0 mt-0.5" />
                   <div>
-                    <h4 className="font-bold text-slate-800 text-[13px]">🎉 Đã tạo Biểu mẫu & Bảng tính thành công!</h4>
-                    <p className="text-slate-600 text-[11px] mt-1 leading-relaxed">
-                      Để câu trả lời từ người điền tự động chảy về tệp Google Sheets đồng bộ vừa khởi tạo, hãy hoàn tất liên kết nhanh bằng cách thực hiện 4 bước siêu dễ sau:
+                    <h4 className="font-bold text-[#172B3A] text-sm">
+                      Đã tạo Biểu mẫu &amp; Trang tính thành công
+                    </h4>
+                    <p className="text-[#64748B] mt-1 leading-relaxed">
+                      Để Google Form tự động đổ dữ liệu vào trang tính vừa tạo, bạn vui lòng nối 1 lần theo 4 bước sau:
                     </p>
                   </div>
                 </div>
-                
-                <div className="border-t border-emerald-200/30 pt-3 space-y-2.5 text-[11px] text-slate-700 pl-1 leading-relaxed">
-                  <div className="flex items-start gap-2.5">
-                    <span className="font-bold text-indigo-650 bg-indigo-50 leading-none py-1 px-1.5 rounded text-[10px] shrink-0 mt-0.5">Bước 1</span>
-                    <span>Bấm nút <strong className="text-indigo-700 font-semibold">"Mở chỉnh sửa Google Form"</strong> ở trên.</span>
-                  </div>
-                  <div className="flex items-start gap-2.5">
-                    <span className="font-bold text-indigo-650 bg-indigo-50 leading-none py-1 px-1.5 rounded text-[10px] shrink-0 mt-0.5">Bước 2</span>
-                    <span>Chọn thẻ <strong className="text-indigo-800 font-semibold">"Câu trả lời"</strong> (Responses) ở giữa đầu trang của biểu mẫu.</span>
-                  </div>
-                  <div className="flex items-start gap-2.5">
-                    <span className="font-bold text-emerald-700 bg-emerald-50 leading-none py-1 px-1.5 rounded text-[10px] shrink-0 mt-0.5">Bước 3</span>
-                    <span>Nhấp vào biểu tượng nút xanh lá <strong className="text-emerald-700 font-semibold">"Liên kết với Trang tính"</strong> (Link with Sheets).</span>
-                  </div>
-                  <div className="flex items-start gap-2.5">
-                    <span className="font-bold text-emerald-700 bg-emerald-50 leading-none py-1 px-1.5 rounded text-[10px] shrink-0 mt-0.5">Bước 4</span>
-                    <span>Tích chọn <strong className="text-slate-800 font-semibold">"Chọn trang tính hiện có"</strong> (Select existing spreadsheet), sau đó tìm và chọn đúng tệp Sheet rỗng vừa được tạo sẵn ở trên!</span>
-                  </div>
-                </div>
-                
-                <div className="bg-white/65 rounded-lg p-2 text-[10px] text-slate-500 italic mt-2 font-medium leading-normal flex gap-1.5 items-center">
-                  <Sparkles className="h-3.5 w-3.5 text-amber-500 shrink-0" />
-                  <span>Chỉ cần thực hiện 1 lần duy nhất cho mỗi biểu mẫu để tự động đồng bộ dữ liệu trọn đời!</span>
+
+                <div className="border-t border-emerald-200/70 pt-3 space-y-2 text-xs text-[#172B3A] leading-relaxed">
+                  <p>
+                    <strong className="text-[#0F766E]">Bước 1:</strong> Mở nút <strong>"Mở chỉnh sửa Google Form"</strong> ở trên.
+                  </p>
+                  <p>
+                    <strong className="text-[#0F766E]">Bước 2:</strong> Chọn thẻ <strong>"Câu trả lời" (Responses)</strong> ở đầu biểu mẫu.
+                  </p>
+                  <p>
+                    <strong className="text-emerald-700">Bước 3:</strong> Nhấp vào biểu tượng <strong>"Liên kết với Trang tính" (Link to Sheets)</strong>.
+                  </p>
+                  <p>
+                    <strong className="text-emerald-700">Bước 4:</strong> Chọn <strong>"Chọn trang tính hiện có"</strong> và trỏ đúng tệp Sheet vừa được tạo ở trên.
+                  </p>
                 </div>
               </div>
             )}
 
-            {/* Done button return */}
-            <div className="border-t border-slate-100 pt-6 max-w-md mx-auto flex gap-3">
+            <div className="border-t border-slate-100 pt-5 max-w-md mx-auto flex flex-col sm:flex-row gap-3">
               <button
+                type="button"
                 onClick={handleReset}
-                className="flex-1 py-3 border border-slate-200 hover:bg-slate-50 text-slate-600 font-sans font-bold text-xs rounded-xl transition-all cursor-pointer"
+                className="min-h-[44px] flex-1 py-2.5 px-4 border border-slate-300 hover:bg-slate-50 text-[#172B3A] font-semibold text-xs sm:text-sm rounded-xl transition-colors cursor-pointer"
               >
                 Tạo Form khác
               </button>
               <button
+                type="button"
                 onClick={() => onSuccess()}
-                className="flex-grow py-3 bg-indigo-600 hover:bg-indigo-700 text-white font-sans font-black text-xs rounded-xl shadow-md transition-all cursor-pointer"
+                className="min-h-[44px] flex-1 py-2.5 px-4 bg-[#0F766E] hover:bg-[#0D5E58] text-white font-semibold text-xs sm:text-sm rounded-xl shadow-sm transition-colors cursor-pointer"
               >
                 Quay lại danh sách Form
               </button>

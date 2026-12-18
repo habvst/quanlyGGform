@@ -3,10 +3,20 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React from 'react';
-import { 
-  FileSpreadsheet, Settings, Eye, Clock, ShieldCheck, Mail, ArrowRight,
-  ShieldX, CheckCircle, HelpCircle, Activity, ExternalLink, Folder
+import React, { useState, useRef, useEffect } from 'react';
+import {
+  FileSpreadsheet,
+  Settings,
+  Eye,
+  Clock,
+  ShieldCheck,
+  Mail,
+  ExternalLink,
+  Folder,
+  MoreVertical,
+  Power,
+  CheckCircle2,
+  Lock,
 } from 'lucide-react';
 import { GoogleFormInfo } from '../types';
 
@@ -22,155 +32,263 @@ export default function FormCard({
   form,
   onOpenSettings,
   onOpenResponses,
-  onToggleStatus
+  onToggleStatus,
 }: FormCardProps) {
-  
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    window.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      window.removeEventListener('keydown', handleEsc);
+    };
+  }, [menuOpen]);
+
   const settings = form.settings;
   const isTimeLimitActive = settings?.enableTimeLimit;
   const isMaxResActive = settings?.enableMaxResponses;
   const isWhitelistActive = settings?.enableEmailWhitelist;
 
   return (
-    <div className="bg-white rounded-3xl border border-slate-200/80 shadow-sm hover:shadow-lg hover:border-teal-200/80 hover:-translate-y-0.5 transition-all duration-300 overflow-hidden flex flex-col h-full group">
-      {/* Upper Color bar and Status */}
-      <div className="h-1.5 bg-gradient-to-r from-teal-600 via-teal-500 to-emerald-600 shrink-0" />
-      
-      <div className="p-6 flex-1 flex flex-col justify-between">
-        <div className="space-y-4 text-left">
-          {/* Header Title and Count */}
+    <article className="bg-white rounded-2xl border border-slate-200 shadow-[var(--shadow-card)] hover:shadow-md hover:border-[#14B8A6] transition-all duration-200 overflow-hidden flex flex-col h-full group relative">
+      {/* Top status indicator line */}
+      <div
+        className={`h-1 shrink-0 ${
+          form.isAcceptingResponses ? 'bg-[#0F766E]' : 'bg-slate-300'
+        }`}
+      />
+
+      <div className="p-4 sm:p-5 flex-1 flex flex-col justify-between gap-4">
+        <div className="space-y-3.5 text-left">
+          {/* Top metadata row: Form ID + Status + Quick Menu */}
           <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center space-x-1.5">
-              <span className="text-[10px] font-mono font-bold uppercase tracking-wider bg-slate-100 text-slate-600 px-2.5 py-1 rounded-md border border-slate-200/60 shadow-2xs">
-                Mã: {form.id.substring(0, 5)}...
+            <div className="flex items-center gap-2 min-w-0">
+              <span
+                className="text-[11px] font-mono tabular-nums font-medium bg-slate-100 text-[#64748B] px-2 py-1 rounded-lg border border-slate-200/80 truncate"
+                title={`Form ID: ${form.id}`}
+              >
+                ID: {form.id.substring(0, 6)}
               </span>
+
+              <span
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold border whitespace-nowrap ${
+                  form.isAcceptingResponses
+                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                    : 'bg-red-50 text-red-700 border-red-200'
+                }`}
+              >
+                {form.isAcceptingResponses ? (
+                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                ) : (
+                  <Lock className="h-3.5 w-3.5 shrink-0" />
+                )}
+                <span>{form.isAcceptingResponses ? 'Đang nhận' : 'Đã khóa'}</span>
+              </span>
+            </div>
+
+            <div className="flex items-center gap-1 shrink-0 relative" ref={menuRef}>
               <a
                 href={`https://docs.google.com/forms/d/${form.id}/edit`}
                 target="_blank"
                 rel="noopener noreferrer"
                 title="Mở Google Form gốc để chỉnh sửa"
-                className="inline-flex items-center space-x-1 text-[10px] font-sans font-bold uppercase tracking-wider bg-indigo-50 text-indigo-600 px-2 py-1 rounded-md border border-indigo-100 hover:bg-slate-100 hover:border-indigo-200 transition-all cursor-pointer select-none"
+                className="hidden sm:inline-flex items-center gap-1 text-xs font-semibold text-[#2563EB] hover:bg-blue-50 px-2 py-1.5 rounded-lg transition-colors"
               >
-                <ExternalLink className="h-2.5 w-2.5" />
+                <ExternalLink className="h-3.5 w-3.5" />
                 <span>Sửa Form</span>
               </a>
-            </div>
-            
-            <div className="flex items-center space-x-1.5">
-              <span className={`h-2 w-2 rounded-full ${form.isAcceptingResponses ? 'bg-emerald-500' : 'bg-rose-500'}`} />
-              <span className="text-[10px] font-sans font-bold uppercase tracking-wider text-slate-500">
-                {form.isAcceptingResponses ? 'Đang nhận' : 'Khóa'}
-              </span>
+
+              <button
+                type="button"
+                onClick={() => setMenuOpen((prev) => !prev)}
+                className="w-9 h-9 flex items-center justify-center rounded-lg text-[#64748B] hover:text-[#172B3A] hover:bg-slate-100 transition-colors cursor-pointer"
+                aria-label="Tùy chọn biểu mẫu"
+                aria-expanded={menuOpen}
+              >
+                <MoreVertical className="h-4 w-4" />
+              </button>
+
+              {menuOpen && (
+                <div className="absolute right-0 top-10 z-20 w-52 bg-white rounded-xl border border-slate-200 shadow-lg py-1.5 animate-in">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onToggleStatus(form.id, form.isAcceptingResponses);
+                    }}
+                    className="w-full px-3.5 py-2.5 text-left text-xs font-semibold text-[#172B3A] hover:bg-slate-50 flex items-center gap-2.5 cursor-pointer"
+                  >
+                    <Power
+                      className={`h-4 w-4 ${
+                        form.isAcceptingResponses ? 'text-red-600' : 'text-emerald-600'
+                      }`}
+                    />
+                    <span>
+                      {form.isAcceptingResponses ? 'Tạm dừng nhận phản hồi' : 'Mở lại cổng nhận phản hồi'}
+                    </span>
+                  </button>
+                  <a
+                    href={`https://docs.google.com/forms/d/${form.id}/edit`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={() => setMenuOpen(false)}
+                    className="w-full px-3.5 py-2.5 text-left text-xs font-semibold text-[#2563EB] hover:bg-blue-50/50 flex items-center gap-2.5"
+                  >
+                    <ExternalLink className="h-4 w-4" />
+                    <span>Mở Google Form gốc</span>
+                  </a>
+                </div>
+              )}
             </div>
           </div>
 
-          <div>
-            <h3 className="font-sans font-bold text-base text-slate-900 line-clamp-2 leading-snug group-hover:text-teal-600 transition-colors">
+          {/* Title & Connection status */}
+          <div className="space-y-2">
+            <h3
+              className="font-display font-bold text-[15px] sm:text-base text-[#172B3A] line-clamp-2 leading-snug group-hover:text-[#0F766E] transition-colors"
+              title={form.title}
+            >
               {form.title}
             </h3>
-            
-            {/* Sheet & Subfolder Connection Status Badges */}
-            <div className="flex flex-wrap items-center gap-1.5 mt-2">
+
+            <div className="flex flex-wrap items-center gap-1.5">
               {form.linkedSheetId ? (
-                <span className="inline-flex items-center space-x-1 text-[9px] font-sans font-bold uppercase tracking-wider bg-emerald-50 text-emerald-700 px-2 py-0.5 rounded-md border border-emerald-200/60 shadow-2xs">
-                  <FileSpreadsheet className="h-3 w-3 text-emerald-600" />
-                  <span>Đã kết nối Google Sheet</span>
+                <span className="inline-flex items-center gap-1 text-[11px] font-medium bg-[#F0FDFA] text-[#0F766E] px-2 py-0.5 rounded-md border border-[#CCFBF1]">
+                  <FileSpreadsheet className="h-3.5 w-3.5 shrink-0" />
+                  <span>Đã liên kết Google Sheet</span>
                 </span>
               ) : (
-                <span className="inline-flex items-center space-x-1 text-[9px] font-sans font-bold uppercase tracking-wider bg-amber-50 text-amber-800 px-2 py-0.5 rounded-md border border-amber-200/60 shadow-2xs">
-                  <FileSpreadsheet className="h-3 w-3 text-amber-600 animate-pulse" />
+                <span className="inline-flex items-center gap-1 text-[11px] font-medium bg-amber-50 text-amber-800 px-2 py-0.5 rounded-md border border-amber-200">
+                  <FileSpreadsheet className="h-3.5 w-3.5 shrink-0" />
                   <span>Chưa liên kết Google Sheet</span>
                 </span>
               )}
 
               {form.folderPath && (
                 <span
-                  title={`Thư mục con: ${form.folderPath}`}
-                  className="inline-flex items-center space-x-1 text-[9px] font-sans font-bold bg-slate-100 text-slate-600 px-2 py-0.5 rounded-md border border-slate-200/80 max-w-full"
+                  title={`Thư mục: ${form.folderPath}`}
+                  className="inline-flex items-center gap-1 text-[11px] font-medium bg-slate-100 text-[#64748B] px-2 py-0.5 rounded-md border border-slate-200 max-w-full"
                 >
-                  <Folder className="h-3 w-3 text-teal-600 shrink-0" />
-                  <span className="truncate max-w-[180px]">{form.folderPath}</span>
+                  <Folder className="h-3.5 w-3.5 text-[#0F766E] shrink-0" />
+                  <span className="truncate max-w-[190px]">{form.folderPath}</span>
                 </span>
               )}
             </div>
 
-            <p className="text-slate-500 text-xs line-clamp-2 mt-2.5 min-h-[32px] leading-relaxed">
-              {form.description || 'Không có mô tả chi tiết cho biểu mẫu này.'}
+            <p className="text-[#64748B] text-xs line-clamp-2 min-h-[34px] leading-relaxed">
+              {form.description || 'Chưa có mô tả chi tiết cho biểu mẫu này.'}
             </p>
           </div>
 
-          {/* Quick Metrics */}
-          <div className="bg-slate-50/80 rounded-2xl p-4 flex justify-between border border-slate-100">
+          {/* Numeric Summary Bar */}
+          <div className="bg-[#F8FAFC] rounded-xl px-4 py-3 flex items-center justify-between border border-slate-200/80">
             <div>
-              <span className="block text-[9px] font-bold text-slate-400 uppercase tracking-widest font-sans">Tổng phản hồi</span>
-              <span className="text-xl font-black font-sans text-slate-900 mt-0.5 block">{form.responsesCount}</span>
+              <span className="block text-[11px] font-medium text-[#64748B]">Tổng phản hồi</span>
+              <span className="text-xl font-display font-bold tabular-nums text-[#172B3A] mt-0.5 block leading-tight">
+                {form.responsesCount}
+              </span>
             </div>
-            
-            <div className="w-px bg-slate-200 my-1 font-sans" />
-            
+
+            <div className="h-8 w-px bg-slate-200" />
+
             <div className="text-right">
-              <span className="block text-[9px] font-bold text-slate-400 uppercase tracking-widest font-sans">Chỉ số câu hỏi</span>
-              <span className="text-xl font-black font-sans text-slate-900 mt-0.5 block">{form.questions.length}</span>
+              <span className="block text-[11px] font-medium text-[#64748B]">Số câu hỏi</span>
+              <span className="text-xl font-display font-bold tabular-nums text-[#172B3A] mt-0.5 block leading-tight">
+                {form.questions.length}
+              </span>
             </div>
           </div>
 
-          {/* Configuration Rules Checkboxes */}
-          <div className="space-y-2 pt-1.5">
-            <span className="block text-[9px] uppercase font-bold text-slate-400 tracking-widest">Trạng thái rào chắn bảo vệ</span>
-            
-            <div className="grid grid-cols-1 gap-2">
-              {/* Rule 1: Time limits */}
-              <div className={`flex items-center space-x-2 text-xs p-2.5 rounded-xl border transition-colors ${
-                isTimeLimitActive ? 'bg-teal-55 bg-teal-50/40 border-teal-100 text-teal-850' : 'bg-transparent border-slate-100 text-slate-400'
-              }`}>
-                <Clock className={`h-4 w-4 ${isTimeLimitActive ? 'text-teal-500' : 'text-slate-300'}`} />
-                <span className="font-semibold">Giới hạn thời gian:</span>
-                <span className="font-mono font-bold ml-auto text-[10px]">{isTimeLimitActive ? 'ĐANG BẬT' : 'TẮT'}</span>
-              </div>
+          {/* Protection Rules Summary */}
+          <div className="space-y-1.5">
+            <span className="block text-[11px] font-semibold text-[#64748B]">
+              Cấu hình kiểm soát &amp; bảo mật
+            </span>
 
-              {/* Rule 2: Max limits */}
-              <div className={`flex items-center space-x-2 text-xs p-2.5 rounded-xl border transition-colors ${
-                isMaxResActive ? 'bg-cyan-50/40 border-cyan-100 text-cyan-850' : 'bg-transparent border-slate-100 text-slate-400'
-              }`}>
-                <ShieldCheck className={`h-4 w-4 ${isMaxResActive ? 'text-cyan-500' : 'text-slate-300'}`} />
-                <span className="font-semibold">Hạn ngạch trả lời:</span>
-                <span className="font-mono font-bold ml-auto text-[10px]">
-                  {isMaxResActive ? `${settings?.maxResponses} LƯỢT` : 'TẮT'}
+            <div className="space-y-1.5">
+              <div
+                className={`flex items-center justify-between gap-2 text-xs px-3 py-2 rounded-xl border ${
+                  isTimeLimitActive
+                    ? 'bg-[#F0FDFA] border-[#99F6E4] text-[#0F766E]'
+                    : 'bg-white border-slate-200/80 text-[#64748B]'
+                }`}
+              >
+                <span className="flex items-center gap-2 font-medium truncate">
+                  <Clock className="h-3.5 w-3.5 shrink-0" />
+                  <span className="truncate">Giới hạn thời gian</span>
+                </span>
+                <span className="font-mono text-[11px] font-semibold shrink-0">
+                  {isTimeLimitActive ? 'Đang bật' : 'Tắt'}
                 </span>
               </div>
 
-              {/* Rule 3: Whitelist check */}
-              <div className={`flex items-center space-x-2 text-xs p-2.5 rounded-xl border transition-colors ${
-                isWhitelistActive ? 'bg-emerald-50/40 border-emerald-100 text-emerald-850' : 'bg-transparent border-slate-100 text-slate-400'
-              }`}>
-                <Mail className={`h-4 w-4 ${isWhitelistActive ? 'text-emerald-500' : 'text-slate-300'}`} />
-                <span className="font-semibold">Whitelist Gmail:</span>
-                <span className="font-mono font-bold ml-auto text-[10px] truncate max-w-[100px]" title={settings?.emailWhitelist}>
-                  {isWhitelistActive ? 'ĐANG BẬT' : 'TẮT'}
+              <div
+                className={`flex items-center justify-between gap-2 text-xs px-3 py-2 rounded-xl border ${
+                  isMaxResActive
+                    ? 'bg-blue-50/70 border-blue-200 text-[#2563EB]'
+                    : 'bg-white border-slate-200/80 text-[#64748B]'
+                }`}
+              >
+                <span className="flex items-center gap-2 font-medium truncate">
+                  <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+                  <span className="truncate">Hạn ngạch phản hồi</span>
+                </span>
+                <span className="font-mono tabular-nums text-[11px] font-semibold shrink-0">
+                  {isMaxResActive ? `${settings?.maxResponses} lượt` : 'Tắt'}
+                </span>
+              </div>
+
+              <div
+                className={`flex items-center justify-between gap-2 text-xs px-3 py-2 rounded-xl border ${
+                  isWhitelistActive
+                    ? 'bg-emerald-50/70 border-emerald-200 text-emerald-700'
+                    : 'bg-white border-slate-200/80 text-[#64748B]'
+                }`}
+              >
+                <span className="flex items-center gap-2 font-medium truncate">
+                  <Mail className="h-3.5 w-3.5 shrink-0" />
+                  <span className="truncate">Whitelist Email</span>
+                </span>
+                <span className="font-mono text-[11px] font-semibold shrink-0">
+                  {isWhitelistActive ? 'Đang bật' : 'Tắt'}
                 </span>
               </div>
             </div>
           </div>
         </div>
 
-        {/* Card Actions */}
-        <div className="grid grid-cols-2 gap-3 mt-6">
+        {/* Footer Actions (touch-friendly >= 44px) */}
+        <div className="grid grid-cols-2 gap-2.5 pt-1">
           <button
+            type="button"
             onClick={() => onOpenSettings(form)}
-            className="flex items-center justify-center space-x-1.5 border border-slate-200 hover:border-slate-300 hover:bg-slate-50 text-slate-755 py-3 rounded-xl text-xs font-bold active:scale-97 transition-all outline-none cursor-pointer"
+            className="min-h-[44px] flex items-center justify-center gap-1.5 border border-slate-200 hover:border-slate-300 bg-white hover:bg-slate-50 text-[#172B3A] px-3 py-2.5 rounded-xl text-xs font-semibold active:scale-98 transition-all cursor-pointer"
           >
-            <Settings className="h-4 w-4" />
+            <Settings className="h-4 w-4 text-[#64748B]" />
             <span>Định cấu hình</span>
           </button>
 
           <button
+            type="button"
             onClick={() => onOpenResponses(form)}
-            className="flex items-center justify-center space-x-1.5 bg-teal-600 hover:bg-teal-700 text-white py-3 rounded-xl text-xs font-bold active:scale-97 transition-all shadow-md shadow-teal-100/50 outline-none cursor-pointer"
+            className="min-h-[44px] flex items-center justify-center gap-1.5 bg-[#0F766E] hover:bg-[#0D5E58] text-white px-3 py-2.5 rounded-xl text-xs font-semibold active:scale-98 transition-all shadow-sm cursor-pointer"
           >
             <Eye className="h-4 w-4" />
             <span>Xét phản hồi</span>
           </button>
         </div>
       </div>
-    </div>
+    </article>
   );
 }

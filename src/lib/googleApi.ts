@@ -321,7 +321,7 @@ export const getFormDetails = async (token: string, formId: string): Promise<Goo
     title: data.info?.title || 'Biểu mẫu không có tiêu đề',
     description: data.info?.description || '',
     responderUri: data.responderUri || '',
-    isAcceptingResponses: true, // This can be managed granularly by our App Script and state-enforcement
+    isAcceptingResponses: data.publishSettings?.publishState?.isAcceptingResponses ?? true,
     linkedSheetId: data.linkedSheetId || null,
     responsesCount: 0, // Will be fetched from sheet or responses API
     questions,
@@ -682,23 +682,41 @@ export const saveFolderSettings = async (
   }
 };
 
-// 8. Close / Open Google Form Accepting response via forms.patch method
+// 8. Close / Open Google Form Accepting response via Forms API v1 setPublishSettings
 export const toggleFormAcceptingStatus = async (
   token: string,
   formId: string,
   isAccepting: boolean
 ): Promise<boolean> => {
-  // Google Forms API v1 manages accepting status through updating form settings or metadata
-  // In v1, there is a Forms object containing: formId, info, responderUri, and we can adjust the write permission.
-  // Since update / patch forms settings directly might be restricted, the most robust way to manage form responses is
-  // changing accepting state using our Apps Script executor or notifying. Let's provide client side toggle that syncs with setting,
-  // and we also attempt to call the Forms API patch if available.
   try {
-    const url = `${FORMS_API_URL}/forms/${formId}`;
-    // Let's attempt to configure or return true to update metadata first, Apps script linked to form handles this perfectly!
-    return true;
+    const getRes = await fetch(`${FORMS_API_URL}/forms/${formId}`, {
+      headers: getHeaders(token),
+    });
+    if (!getRes.ok) return false;
+    const formData = await getRes.json();
+
+    // Legacy forms without publishSettings rely on Apps Script FormApp.setAcceptingResponses
+    if (!formData?.publishSettings?.publishState) {
+      return true;
+    }
+
+    const patchRes = await fetch(`${FORMS_API_URL}/forms/${formId}:setPublishSettings`, {
+      method: 'POST',
+      headers: getHeaders(token),
+      body: JSON.stringify({
+        publishSettings: {
+          publishState: {
+            isPublished: true,
+            isAcceptingResponses: isAccepting,
+          },
+        },
+        updateMask: 'publishState',
+      }),
+    });
+
+    return patchRes.ok;
   } catch (e) {
-    console.error('Lỗi khi cập nhật trạng thái nhận phản hồi trực tiếp:', e);
+    console.error('Lỗi khi cập nhật trạng thái nhận phản hồi trực tiếp qua Forms API:', e);
     return false;
   }
 };

@@ -1,10 +1,22 @@
 @import "tailwindcss";
 
 @theme {
-  --font-sans: "Segoe UI", -apple-system, BlinkMacSystemFont, "Roboto", "Helvetica Neue", Arial, sans-serif;
-  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+  --font-sans: "Be Vietnam Pro", "Plus Jakarta Sans", "Segoe UI", -apple-system, BlinkMacSystemFont, "Roboto", "Helvetica Neue", Arial, sans-serif;
+  --font-display: "Plus Jakarta Sans", "Be Vietnam Pro", "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
 
-  /* Custom intermediate shade tokens used across components */
+  /* MEDFORM OS Design System Palette */
+  --color-med-primary: #0F766E;
+  --color-med-primary-hover: #0D5E58;
+  --color-med-secondary: #14B8A6;
+  --color-med-accent: #2563EB;
+  --color-med-bg: #F8FAFC;
+  --color-med-surface: #FFFFFF;
+  --color-med-sidebar: #101B2D;
+  --color-med-text: #172B3A;
+  --color-med-muted: #64748B;
+
+  /* Custom intermediate shade tokens used across components (kept for full compatibility) */
   --color-slate-55: #f4f7fa;
   --color-slate-150: #e9eef5;
   --color-slate-250: #d5dde7;
@@ -39,7 +51,9 @@
   --color-red-650: #cf2222;
   --color-rose-150: #fed4dc;
 
-  --shadow-3xs: 0 1px 1px 0 rgba(15, 23, 42, 0.04);
+  --shadow-3xs: 0 1px 2px 0 rgba(16, 27, 45, 0.04);
+  --shadow-card: 0 1px 3px 0 rgba(16, 27, 45, 0.04), 0 1px 2px -1px rgba(16, 27, 45, 0.03);
+  --shadow-elevated: 0 10px 25px -5px rgba(16, 27, 45, 0.08), 0 4px 10px -6px rgba(16, 27, 45, 0.04);
   --blur-3xs: 2px;
 }
 
@@ -48,8 +62,10 @@
   body {
     font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
-    color: #1e293b;
-    background-color: #f8fafc;
+    -moz-osx-font-smoothing: grayscale;
+    color: #172B3A;
+    background-color: #F8FAFC;
+    overflow-x: hidden;
   }
 
   /* Ensure placeholder opacity works in Chrome 109 (no color-mix support) */
@@ -58,6 +74,24 @@
     color: #94a3b8;
     opacity: 1;
   }
+
+  /* Clean focus ring across interactive controls */
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible {
+    outline: 2px solid #14B8A6;
+    outline-offset: 2px;
+  }
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
 }
 
 /* Google Sign-In button layout (safe across Chrome 109 on Windows 7) */
@@ -80,16 +114,18 @@
   justify-content: center;
   gap: 10px;
   width: 100%;
+  min-height: 46px;
   padding: 12px 18px;
   background-color: #ffffff;
   border: 1px solid #cbd5e1;
-  border-radius: 14px;
-  transition: background-color 0.2s ease, border-color 0.2s ease;
+  border-radius: 12px;
+  transition: background-color 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
 }
 
 .gsi-material-button:hover .gsi-material-button-content-wrapper {
   background-color: #f8fafc;
-  border-color: #94a3b8;
+  border-color: #0F766E;
+  box-shadow: 0 4px 12px -2px rgba(15, 118, 110, 0.12);
 }
 
 .gsi-material-button-icon {
@@ -107,7 +143,7 @@
 }
 
 .gsi-material-button-contents {
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1.25;
 }
 
@@ -177,7 +213,7 @@
 @keyframes chrome109FadeSlideIn {
   from {
     opacity: 0;
-    transform: translateY(8px);
+    transform: translateY(6px);
   }
   to {
     opacity: 1;
@@ -195,9 +231,20 @@
 }
 
 .animate-in {
-  animation: chrome109FadeSlideIn 0.25s ease-out both;
+  animation: chrome109FadeSlideIn 0.22s ease-out both;
 }
 
 .animate-fade-in {
-  animation: chrome109FadeIn 0.2s ease-out both;
+  animation: chrome109FadeIn 0.18s ease-out both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-in,
+  .animate-fade-in,
+  .animate-pulse,
+  .animate-spin {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }
