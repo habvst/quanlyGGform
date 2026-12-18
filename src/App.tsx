@@ -422,41 +422,54 @@ export default function App() {
       setConfigFileId(fileId);
       setFolderSettings(settings);
 
-      // Step B: Scan folder for forms and spreadsheets (allow empty folders or folders without forms)
-      const { forms: scannedForms, sheets: scannedSheets } = await getFolderContents(token, selectedFolderId);
+      // Step B: Scan selected folder AND all nested subfolders for forms and spreadsheets
+      const { forms: scannedForms, sheets: scannedSheets } = await getFolderContents(token, selectedFolderId, {
+        includeSubfolders: true,
+        knownFolders: folders,
+      });
 
-      // Step C: Detailed info loop for each form
+      // Step C: Detailed info loop for each form (batched for fast loading across subfolders)
       const fullyLoadedForms: GoogleFormInfo[] = [];
+      const FORM_BATCH_SIZE = 5;
 
-      for (const form of scannedForms) {
-        try {
-          const detail = await getFormDetails(token, form.id);
-          
-          // Match settings
-          const formSetting = settings[form.id] || {
-            formId: form.id,
-            enableTimeLimit: false,
-            startTime: '',
-            endTime: '',
-            enableMaxResponses: false,
-            maxResponses: 100,
-            enableEmailWhitelist: false,
-            emailWhitelist: '',
-          };
+      for (let i = 0; i < scannedForms.length; i += FORM_BATCH_SIZE) {
+        const batch = scannedForms.slice(i, i + FORM_BATCH_SIZE);
+        const batchResults = await Promise.all(
+          batch.map(async (form): Promise<GoogleFormInfo | null> => {
+            try {
+              const detail = await getFormDetails(token, form.id);
 
-          // Link Spreadsheet: Prioritize native Google Form linkedSheetId first.
-          // Fallback to strict folder name-match only if the Google Form doesn't provide linkedSheetId and name correlates.
-          // NEVER fallback blindly to generic single sheet in folder, which causes wrong mappings.
-          let matchedSheetId: string | null = detail.linkedSheetId || null;
+              // Match settings
+              const formSetting = settings[form.id] || {
+                formId: form.id,
+                enableTimeLimit: false,
+                startTime: '',
+                endTime: '',
+                enableMaxResponses: false,
+                maxResponses: 100,
+                enableEmailWhitelist: false,
+                emailWhitelist: '',
+              };
 
-          if (!matchedSheetId) {
-            const matchingSheet = scannedSheets.find(
-              (s) => s.name.toLowerCase().includes(detail.title.toLowerCase()) || detail.title.toLowerCase().includes(s.name.toLowerCase())
-            );
-            if (matchingSheet) {
-              matchedSheetId = matchingSheet.id;
-            }
-          }
+              // Link Spreadsheet: Prioritize native Google Form linkedSheetId first.
+              // Fallback to strict name-match, preferring a sheet in the same subfolder first.
+              let matchedSheetId: string | null = detail.linkedSheetId || null;
+
+              if (!matchedSheetId) {
+                const titleLower = detail.title.toLowerCase();
+                const matchingSheet =
+                  scannedSheets.find(
+                    (s) =>
+                      s.folderId === form.folderId &&
+                      (s.name.toLowerCase().includes(titleLower) || titleLower.includes(s.name.toLowerCase()))
+                  ) ||
+                  scannedSheets.find(
+                    (s) => s.name.toLowerCase().includes(titleLower) || titleLower.includes(s.name.toLowerCase())
+                  );
+                if (matchingSheet) {
+                  matchedSheetId = matchingSheet.id;
+                }
+              }
 
           let responseCount = 0;
           let formHeaders: string[] = [];
@@ -558,18 +571,26 @@ export default function App() {
             isAccepting = false;
           }
 
-          fullyLoadedForms.push({
-            ...detail,
-            isAcceptingResponses: isAccepting,
-            linkedSheetId: matchedSheetId,
-            responsesCount: responseCount,
-            settings: formSetting,
-            headers: formHeaders,
-            rawRows: formRows,
-          });
-        } catch (err) {
-          console.error(`Không thể nạp chi tiết cho Form ${form.id}:`, err);
-        }
+              return {
+                ...detail,
+                isAcceptingResponses: isAccepting,
+                linkedSheetId: matchedSheetId,
+                folderPath: form.folderPath || '',
+                responsesCount: responseCount,
+                settings: formSetting,
+                headers: formHeaders,
+                rawRows: formRows,
+              };
+            } catch (err) {
+              console.error(`Không thể nạp chi tiết cho Form ${form.id}:`, err);
+              return null;
+            }
+          })
+        );
+
+        batchResults.forEach((item) => {
+          if (item) fullyLoadedForms.push(item);
+        });
       }
 
       setForms(fullyLoadedForms);
@@ -1651,7 +1672,8 @@ export default function App() {
     const term = searchTerm.toLowerCase().trim();
     const matchesSearch = !term || 
                           form.title.toLowerCase().includes(term) || 
-                          form.id.toLowerCase().includes(term);
+                          form.id.toLowerCase().includes(term) ||
+                          (form.folderPath || '').toLowerCase().includes(term);
     
     // Check accepting responses filter
     const matchesAccepting = !showOnlyAcceptingResponses || form.isAcceptingResponses;

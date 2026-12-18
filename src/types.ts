@@ -24,6 +24,7 @@ export interface GoogleFormInfo {
   responderUri: string;
   isAcceptingResponses: boolean;
   linkedSheetId?: string | null;
+  folderPath?: string;
   responsesCount: number;
   questions: Array<{
     id: string;

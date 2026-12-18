@@ -80,30 +80,199 @@ export const getDriveFolders = async (token: string): Promise<DriveFolder[]> => 
   return allFolders;
 };
 
-// 2. Search for Forms and Google Sheets in a selected folder
+export interface ScannedDriveItem {
+  id: string;
+  name: string;
+  folderId?: string;
+  folderPath?: string;
+}
+
+// Helper to query Drive files with pagination and auth error detection
+const fetchDriveFilesByQuery = async (
+  token: string,
+  queryStr: string,
+  fields = 'files(id,name,mimeType,parents),nextPageToken',
+  maxPages = 10
+): Promise<any[]> => {
+  let allFiles: any[] = [];
+  let nextPageToken = '';
+  let pageCount = 0;
+
+  do {
+    let url = `${DRIVE_API_URL}/files?q=${encodeURIComponent(queryStr)}&fields=${encodeURIComponent(fields)}&pageSize=1000&supportsAllDrives=true&includeItemsFromAllDrives=true`;
+    if (nextPageToken) {
+      url += `&pageToken=${encodeURIComponent(nextPageToken)}`;
+    }
+
+    const res = await fetch(url, { headers: getHeaders(token) });
+    if (!res.ok) {
+      if (res.status === 401) {
+        throw new Error('TOKEN_EXPIRED: Phiên xác thực Google của bạn đã hết hạn hoặc không hợp lệ. Vui lòng đăng nhập lại.');
+      }
+      throw new Error('Không thể tải các tệp trong thư mục đã chọn');
+    }
+    const data = await res.json();
+    allFiles = allFiles.concat(data.files || []);
+    nextPageToken = data.nextPageToken || '';
+    pageCount++;
+  } while (nextPageToken && pageCount < maxPages);
+
+  return allFiles;
+};
+
+// 2. Search for Forms and Google Sheets in a selected folder (and optionally all nested subfolders)
 export const getFolderContents = async (
   token: string,
-  folderId: string
-): Promise<{ forms: { id: string; name: string }[]; sheets: { id: string; name: string }[] }> => {
-  const query = encodeURIComponent(`'${folderId}' in parents and trashed = false`);
-  const url = `${DRIVE_API_URL}/files?q=${query}&fields=files(id,name,mimeType)&pageSize=1000&supportsAllDrives=true&includeItemsFromAllDrives=true`;
-
-  const res = await fetch(url, { headers: getHeaders(token) });
-  if (!res.ok) {
-    throw new Error('Không thể tải các tệp trong thư mục đã chọn');
+  folderId: string,
+  options?: { includeSubfolders?: boolean; knownFolders?: DriveFolder[] }
+): Promise<{ forms: ScannedDriveItem[]; sheets: ScannedDriveItem[] }> => {
+  if (!options?.includeSubfolders) {
+    const files = await fetchDriveFilesByQuery(token, `'${folderId}' in parents and trashed = false`);
+    const forms = files
+      .filter((f: any) => f.mimeType === 'application/vnd.google-apps.form')
+      .map((f: any) => ({ id: f.id, name: f.name, folderId, folderPath: '' }));
+    const sheets = files
+      .filter((f: any) => f.mimeType === 'application/vnd.google-apps.spreadsheet')
+      .map((f: any) => ({ id: f.id, name: f.name, folderId, folderPath: '' }));
+    return { forms, sheets };
   }
-  const data = await res.json();
-  const files = data.files || [];
 
-  const forms = files
-    .filter((f: any) => f.mimeType === 'application/vnd.google-apps.form')
-    .map((f: any) => ({ id: f.id, name: f.name }));
+  // Build descendant folder map from knownFolders if available to detect very large subtrees early
+  const buildKnownDescendantPaths = (foldersList: DriveFolder[]) => {
+    const childrenByParent = new Map<string, DriveFolder[]>();
+    foldersList.forEach((f) => {
+      (f.parents || []).forEach((pId) => {
+        const list = childrenByParent.get(pId) || [];
+        list.push(f);
+        childrenByParent.set(pId, list);
+      });
+    });
 
-  const sheets = files
-    .filter((f: any) => f.mimeType === 'application/vnd.google-apps.spreadsheet')
-    .map((f: any) => ({ id: f.id, name: f.name }));
+    const paths = new Map<string, string>([[folderId, '']]);
+    const queue: string[] = [folderId];
+    while (queue.length > 0) {
+      const currId = queue.shift()!;
+      const currPath = paths.get(currId) || '';
+      const children = childrenByParent.get(currId) || [];
+      for (const child of children) {
+        if (!paths.has(child.id)) {
+          const nextPath = currPath ? `${currPath} / ${child.name}` : child.name;
+          paths.set(child.id, nextPath);
+          queue.push(child.id);
+        }
+      }
+    }
+    return paths;
+  };
 
-  return { forms, sheets };
+  const scanViaGlobalFilter = async (folderPaths: Map<string, string>) => {
+    const allItems = await fetchDriveFilesByQuery(
+      token,
+      "(mimeType = 'application/vnd.google-apps.form' or mimeType = 'application/vnd.google-apps.spreadsheet') and trashed = false"
+    );
+    const formsMap = new Map<string, ScannedDriveItem>();
+    const sheetsMap = new Map<string, ScannedDriveItem>();
+
+    for (const f of allItems) {
+      const matchedParent = (f.parents || []).find((pId: string) => folderPaths.has(pId));
+      if (!matchedParent) continue;
+      const item: ScannedDriveItem = {
+        id: f.id,
+        name: f.name,
+        folderId: matchedParent,
+        folderPath: folderPaths.get(matchedParent) || '',
+      };
+      if (f.mimeType === 'application/vnd.google-apps.form') {
+        formsMap.set(f.id, item);
+      } else if (f.mimeType === 'application/vnd.google-apps.spreadsheet') {
+        sheetsMap.set(f.id, item);
+      }
+    }
+
+    return {
+      forms: Array.from(formsMap.values()),
+      sheets: Array.from(sheetsMap.values()),
+    };
+  };
+
+  // Fast path for huge folder trees (e.g., My Drive root with hundreds of subfolders)
+  if (options.knownFolders && options.knownFolders.length > 0) {
+    const knownPaths = buildKnownDescendantPaths(options.knownFolders);
+    if (knownPaths.size > 45) {
+      return await scanViaGlobalFilter(knownPaths);
+    }
+  }
+
+  // Live batched BFS for normal-sized trees (also catches newly created subfolders)
+  const formsMap = new Map<string, ScannedDriveItem>();
+  const sheetsMap = new Map<string, ScannedDriveItem>();
+  const folderPaths = new Map<string, string>([[folderId, '']]);
+  let currentLevelIds: string[] = [folderId];
+  let depth = 0;
+  const CHUNK_SIZE = 12;
+
+  while (currentLevelIds.length > 0 && depth < 15) {
+    // If subtree grows unexpectedly large mid-BFS, switch to global filtered scan
+    if (folderPaths.size > 60) {
+      const freshFolders = options.knownFolders && options.knownFolders.length > 0
+        ? options.knownFolders
+        : await getDriveFolders(token);
+      const fullPaths = buildKnownDescendantPaths(freshFolders);
+      // Merge any newly discovered paths from BFS
+      folderPaths.forEach((p, id) => {
+        if (!fullPaths.has(id)) fullPaths.set(id, p);
+      });
+      return await scanViaGlobalFilter(fullPaths);
+    }
+
+    const nextLevelIds: string[] = [];
+
+    for (let i = 0; i < currentLevelIds.length; i += CHUNK_SIZE) {
+      const chunk = currentLevelIds.slice(i, i + CHUNK_SIZE);
+      const parentClause = chunk.map((id) => `'${id}' in parents`).join(' or ');
+      const queryStr = `(${parentClause}) and trashed = false`;
+      const files = await fetchDriveFilesByQuery(token, queryStr);
+
+      for (const f of files) {
+        const matchedParent = (f.parents || []).find((pId: string) => folderPaths.has(pId)) || chunk[0];
+        const parentPath = folderPaths.get(matchedParent) || '';
+
+        if (f.mimeType === 'application/vnd.google-apps.folder') {
+          if (!folderPaths.has(f.id)) {
+            const subPath = parentPath ? `${parentPath} / ${f.name}` : f.name;
+            folderPaths.set(f.id, subPath);
+            nextLevelIds.push(f.id);
+          }
+        } else if (f.mimeType === 'application/vnd.google-apps.form') {
+          if (!formsMap.has(f.id)) {
+            formsMap.set(f.id, {
+              id: f.id,
+              name: f.name,
+              folderId: matchedParent,
+              folderPath: parentPath,
+            });
+          }
+        } else if (f.mimeType === 'application/vnd.google-apps.spreadsheet') {
+          if (!sheetsMap.has(f.id)) {
+            sheetsMap.set(f.id, {
+              id: f.id,
+              name: f.name,
+              folderId: matchedParent,
+              folderPath: parentPath,
+            });
+          }
+        }
+      }
+    }
+
+    currentLevelIds = nextLevelIds;
+    depth++;
+  }
+
+  return {
+    forms: Array.from(formsMap.values()),
+    sheets: Array.from(sheetsMap.values()),
+  };
 };
 
 // 3. Get Specific Google Form Information via Google Forms v1 API

@@ -6,7 +6,7 @@
 import React from 'react';
 import { 
   FileSpreadsheet, Settings, Eye, Clock, ShieldCheck, Mail, ArrowRight,
-  ShieldX, CheckCircle, HelpCircle, Activity, ExternalLink
+  ShieldX, CheckCircle, HelpCircle, Activity, ExternalLink, Folder
 } from 'lucide-react';
 import { GoogleFormInfo } from '../types';
 
@@ -68,8 +68,8 @@ export default function FormCard({
               {form.title}
             </h3>
             
-            {/* Sheet Connection Status Badge */}
-            <div className="flex items-center space-x-1.5 mt-2">
+            {/* Sheet & Subfolder Connection Status Badges */}
+            <div className="flex flex-wrap items-center gap-1.5 mt-2">
               {form.linkedSheetId ? (
                 <span className="inline-flex items-center space-x-1 text-[9px] font-sans font-bold uppercase tracking-wider bg-emerald-50 text-emerald-700 px-2 py-0.5 rounded-md border border-emerald-200/60 shadow-2xs">
                   <FileSpreadsheet className="h-3 w-3 text-emerald-600" />
@@ -79,6 +79,16 @@ export default function FormCard({
                 <span className="inline-flex items-center space-x-1 text-[9px] font-sans font-bold uppercase tracking-wider bg-amber-50 text-amber-800 px-2 py-0.5 rounded-md border border-amber-200/60 shadow-2xs">
                   <FileSpreadsheet className="h-3 w-3 text-amber-600 animate-pulse" />
                   <span>Chưa liên kết Google Sheet</span>
+                </span>
+              )}
+
+              {form.folderPath && (
+                <span
+                  title={`Thư mục con: ${form.folderPath}`}
+                  className="inline-flex items-center space-x-1 text-[9px] font-sans font-bold bg-slate-100 text-slate-600 px-2 py-0.5 rounded-md border border-slate-200/80 max-w-full"
+                >
+                  <Folder className="h-3 w-3 text-teal-600 shrink-0" />
+                  <span className="truncate max-w-[180px]">{form.folderPath}</span>
                 </span>
               )}
             </div>
