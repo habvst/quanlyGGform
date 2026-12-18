@@ -529,10 +529,15 @@ export const deleteSheetRows = async (
   const matchingSheet = metaData.sheets?.find((s: any) => s.properties.title === sheetName);
   const sheetId = matchingSheet ? matchingSheet.properties.sheetId : 0;
 
-  // Convert 0-based rows index to 0-based spreadsheet index (+1 as data starts at row 2, which is index 1)
+  // Filter valid 0-based indices, deduplicate, and convert to 1-based sheet row indices (row 2 = index 1)
   // MUST sort indices in descending order before constructing delete requests to maintain index-shift safety
-  const sortedSheetIndices = [...rowIndices]
-    .map(idx => idx + 1)
+  const uniqueValidIndices = Array.from(
+    new Set(rowIndices.filter((idx) => Number.isInteger(idx) && idx >= 0))
+  );
+  if (uniqueValidIndices.length === 0) return true;
+
+  const sortedSheetIndices = uniqueValidIndices
+    .map((idx) => idx + 1)
     .sort((a, b) => b - a);
 
   const requests = sortedSheetIndices.map(sheetIdx => ({

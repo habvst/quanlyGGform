@@ -3,11 +3,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { 
   Trash2, Search, ArrowLeft, RefreshCw, FileSpreadsheet, 
   Download, AlertTriangle, ArrowUpDown, Calendar, Mail, CheckCircle, Info,
-  User, Award, Clock
+  User, Award, Clock, X
 } from 'lucide-react';
 import { FormResponseData, GoogleFormInfo } from '../types';
 import jsPDF from 'jspdf';
@@ -320,6 +320,17 @@ export default function ResponsesList({
   // Selection States for multi-delete
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [showBulkDeleteConfirm, setShowBulkDeleteConfirm] = useState(false);
+  const lastClickedIdxRef = useRef<number | null>(null);
+
+  // Remove any stale selectedIds that no longer exist in responses (e.g. after refresh/delete)
+  useEffect(() => {
+    const validIds = new Set(responses.map(r => r.responseId));
+    setSelectedIds(prev => {
+      const next = prev.filter(id => validIds.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+    lastClickedIdxRef.current = null;
+  }, [responses]);
 
   const handleToggleSelectAll = () => {
     const allFilteredIds = filteredResponses.map(r => r.responseId);
@@ -329,14 +340,43 @@ export default function ResponsesList({
     } else {
       setSelectedIds(prev => Array.from(new Set([...prev, ...allFilteredIds])));
     }
+    lastClickedIdxRef.current = null;
   };
 
-  const handleToggleSelectItem = (responseId: string) => {
-    setSelectedIds(prev => 
-      prev.includes(responseId) 
-        ? prev.filter(id => id !== responseId) 
-        : [...prev, responseId]
-    );
+  const handleToggleSelectItem = (
+    responseId: string,
+    rowDisplayIdx?: number,
+    shiftKey?: boolean
+  ) => {
+    if (
+      shiftKey &&
+      typeof rowDisplayIdx === 'number' &&
+      lastClickedIdxRef.current !== null &&
+      lastClickedIdxRef.current !== rowDisplayIdx
+    ) {
+      const start = Math.min(lastClickedIdxRef.current, rowDisplayIdx);
+      const end = Math.max(lastClickedIdxRef.current, rowDisplayIdx);
+      const rangeIds = filteredResponses.slice(start, end + 1).map(r => r.responseId);
+      const shouldSelect = !selectedIds.includes(responseId);
+
+      setSelectedIds(prev => {
+        if (shouldSelect) {
+          return Array.from(new Set([...prev, ...rangeIds]));
+        }
+        const rangeSet = new Set(rangeIds);
+        return prev.filter(id => !rangeSet.has(id));
+      });
+    } else {
+      setSelectedIds(prev =>
+        prev.includes(responseId)
+          ? prev.filter(id => id !== responseId)
+          : [...prev, responseId]
+      );
+    }
+
+    if (typeof rowDisplayIdx === 'number') {
+      lastClickedIdxRef.current = rowDisplayIdx;
+    }
   };
 
   // Memoized selection list with details resolved
@@ -614,14 +654,14 @@ export default function ResponsesList({
             <span>Xuất báo cáo PDF</span>
           </button>
 
-          {selectedIds.length > 0 && (
+          {selectedDetailsToBulkDelete.length > 0 && (
             <button
               onClick={() => setShowBulkDeleteConfirm(true)}
               disabled={isDeleting}
-              className="flex items-center space-x-1.5 bg-rose-605 bg-rose-600 hover:bg-rose-700 text-white rounded-xl px-4 py-2.5 text-xs font-bold active:scale-95 transition-all select-none cursor-pointer shrink-0 shadow-md shadow-rose-100 animate-fade-in"
+              className="flex items-center space-x-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-xl px-4 py-2.5 text-xs font-bold active:scale-95 transition-all select-none cursor-pointer shrink-0 shadow-md shadow-rose-100 animate-fade-in"
             >
               <Trash2 className={`h-4 w-4 ${isDeleting ? 'animate-spin' : ''}`} />
-              <span>Xóa phản hồi đã chọn ({selectedIds.length})</span>
+              <span>Xóa phản hồi đã chọn ({selectedDetailsToBulkDelete.length})</span>
             </button>
           )}
 
@@ -705,9 +745,9 @@ export default function ResponsesList({
 
       {/* RESPONSIVE RESPONSES PREVIEW */}
       <div className="bg-white rounded-3xl border border-slate-200 shadow-sm overflow-hidden text-left">
-        {/* View Mode Toggle Header */}
-        <div className="px-5 py-4 bg-slate-50/80 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-center space-x-4">
+        {/* View Mode Toggle & Inline Bulk Delete Header */}
+        <div className="px-5 py-4 bg-slate-50/80 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             <span className="h-2 w-2 rounded-full bg-indigo-500 animate-pulse shrink-0" />
             <label className="flex items-center space-x-2 text-xs font-bold text-slate-700 cursor-pointer select-none">
               <input
@@ -718,6 +758,29 @@ export default function ResponsesList({
               />
               <span className="font-sans text-slate-700 text-xs font-bold uppercase tracking-wider">Chọn tất cả ({filteredResponses.length} bản ghi)</span>
             </label>
+
+            {selectedDetailsToBulkDelete.length > 0 && (
+              <div className="flex items-center gap-2 animate-fade-in">
+                <button
+                  type="button"
+                  onClick={() => setShowBulkDeleteConfirm(true)}
+                  disabled={isDeleting}
+                  className="inline-flex items-center space-x-1.5 bg-rose-600 hover:bg-rose-700 disabled:bg-slate-300 text-white rounded-xl px-3.5 py-1.5 text-xs font-bold active:scale-95 transition-all select-none cursor-pointer shadow-sm"
+                >
+                  <Trash2 className={`h-3.5 w-3.5 ${isDeleting ? 'animate-spin' : ''}`} />
+                  <span>Xóa đã chọn ({selectedDetailsToBulkDelete.length})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedIds([])}
+                  disabled={isDeleting}
+                  className="inline-flex items-center space-x-1 bg-white hover:bg-slate-100 border border-slate-200 text-slate-600 rounded-xl px-2.5 py-1.5 text-[11px] font-bold active:scale-95 transition-all select-none cursor-pointer"
+                >
+                  <X className="h-3 w-3" />
+                  <span>Bỏ chọn</span>
+                </button>
+              </div>
+            )}
           </div>
           
           <div className="flex items-center p-1 bg-slate-200/60 rounded-xl space-x-1 select-none shrink-0 self-start sm:self-auto">
@@ -770,7 +833,7 @@ export default function ResponsesList({
 
                   return (
                     <div 
-                      key={index} 
+                      key={res.responseId || index} 
                       className={`grid grid-cols-1 md:grid-cols-12 items-center p-4 transition-all rounded-2xl border gap-4 ${
                         selectedIds.includes(res.responseId) 
                           ? 'border-indigo-400 bg-indigo-50/25 shadow-2xs' 
@@ -782,7 +845,11 @@ export default function ResponsesList({
                         <input
                           type="checkbox"
                           checked={selectedIds.includes(res.responseId)}
-                          onChange={() => handleToggleSelectItem(res.responseId)}
+                          onChange={() => {}}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleToggleSelectItem(res.responseId, index, e.shiftKey);
+                          }}
                           className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500/10 focus:ring-offset-0 focus:ring-2 accent-indigo-600 cursor-pointer shrink-0"
                         />
 
@@ -888,12 +955,16 @@ export default function ResponsesList({
                             );
 
                         return (
-                          <tr key={index} className={`hover:bg-slate-50/50 transition-colors group ${selectedIds.includes(res.responseId) ? 'bg-indigo-50/30' : ''}`}>
+                          <tr key={res.responseId || index} className={`hover:bg-slate-50/50 transition-colors group ${selectedIds.includes(res.responseId) ? 'bg-indigo-50/30' : ''}`}>
                             <td className="px-4 py-4 text-center">
                               <input
                                 type="checkbox"
                                 checked={selectedIds.includes(res.responseId)}
-                                onChange={() => handleToggleSelectItem(res.responseId)}
+                                onChange={() => {}}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleToggleSelectItem(res.responseId, index, e.shiftKey);
+                                }}
                                 className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500/10 focus:ring-offset-0 focus:ring-2 accent-indigo-600 cursor-pointer"
                               />
                             </td>
@@ -965,14 +1036,18 @@ export default function ResponsesList({
                     const evalTimeVal = res.rowValues?.[evalTimeIdx] || '-';
 
                     return (
-                      <div key={index} className={`p-4 space-y-3 transition-colors ${selectedIds.includes(res.responseId) ? 'bg-indigo-50/20 border-l-4 border-indigo-500' : 'hover:bg-slate-50/30'}`}>
+                      <div key={res.responseId || index} className={`p-4 space-y-3 transition-colors ${selectedIds.includes(res.responseId) ? 'bg-indigo-50/20 border-l-4 border-indigo-500' : 'hover:bg-slate-50/30'}`}>
                         {/* Card Header: STT, Email and Delete Icon */}
                         <div className="flex items-center justify-between">
                           <div className="flex items-center space-x-2.5">
                             <input
                               type="checkbox"
                               checked={selectedIds.includes(res.responseId)}
-                              onChange={() => handleToggleSelectItem(res.responseId)}
+                              onChange={() => {}}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleToggleSelectItem(res.responseId, index, e.shiftKey);
+                              }}
                               className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500/10 focus:ring-offset-0 focus:ring-2 accent-indigo-600 cursor-pointer shrink-0"
                             />
                             <span className="text-xs font-mono font-bold text-slate-400 bg-slate-100 rounded-md px-1.5 py-0.5">
@@ -1118,14 +1193,15 @@ export default function ResponsesList({
             <div className="flex justify-end space-x-2.5 pt-2">
               <button
                 onClick={() => setShowBulkDeleteConfirm(false)}
-                className="px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-600 rounded-xl text-xs font-semibold select-none active:scale-95 transition-all outline-none"
+                disabled={isDeleting}
+                className="px-4 py-2.5 bg-slate-100 hover:bg-slate-200 disabled:opacity-50 text-slate-600 rounded-xl text-xs font-semibold select-none active:scale-95 transition-all outline-none cursor-pointer"
               >
                 Hủy bỏ
               </button>
               <button
                 onClick={handleConfirmBulkDelete}
                 disabled={isDeleting}
-                className="px-5 py-2.5 bg-red-650 hover:bg-red-700 disabled:bg-slate-350 bg-red-600 hover:bg-red-700 text-white rounded-xl text-xs font-bold shadow-md shadow-rose-100 select-none active:scale-95 transition-all flex items-center space-x-1.5"
+                className="px-5 py-2.5 bg-red-600 hover:bg-red-700 disabled:bg-slate-350 text-white rounded-xl text-xs font-bold shadow-md shadow-rose-100 select-none active:scale-95 transition-all flex items-center space-x-1.5 cursor-pointer"
               >
                 {isDeleting ? (
                   <>
@@ -1138,6 +1214,47 @@ export default function ResponsesList({
                     <span>Xác nhận xóa hàng loạt</span>
                   </>
                 )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* STICKY FLOATING BULK ACTION BAR (Visible anywhere while scrolled) */}
+      {selectedDetailsToBulkDelete.length > 0 && !showBulkDeleteConfirm && (
+        <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-40 w-[calc(100%-2rem)] max-w-2xl animate-in">
+          <div className="bg-slate-900 text-white rounded-2xl shadow-xl border border-slate-700 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center space-x-2.5">
+              <span className="inline-flex items-center justify-center bg-indigo-500 text-white font-mono font-black text-xs h-7 min-w-[28px] px-2 rounded-xl">
+                {selectedDetailsToBulkDelete.length}
+              </span>
+              <div className="text-left">
+                <p className="text-xs font-bold text-white leading-tight">
+                  Đã chọn {selectedDetailsToBulkDelete.length} phản hồi
+                </p>
+                <p className="text-[10px] text-slate-300 leading-tight">
+                  Giữ Shift khi tích để chọn nhanh nhiều dòng liên tiếp
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center space-x-2">
+              <button
+                type="button"
+                onClick={() => setSelectedIds([])}
+                disabled={isDeleting}
+                className="px-3 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-xl text-xs font-bold active:scale-95 transition-all cursor-pointer select-none"
+              >
+                Bỏ chọn
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowBulkDeleteConfirm(true)}
+                disabled={isDeleting}
+                className="flex items-center space-x-1.5 px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-bold shadow-md active:scale-95 transition-all cursor-pointer select-none"
+              >
+                <Trash2 className={`h-3.5 w-3.5 ${isDeleting ? 'animate-spin' : ''}`} />
+                <span>Xóa {selectedDetailsToBulkDelete.length} phản hồi</span>
               </button>
             </div>
           </div>

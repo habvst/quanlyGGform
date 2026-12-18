@@ -991,19 +991,25 @@ export default function App() {
       );
 
       if (success) {
-        // Update Local Spreadsheet Cache Lists in memory
-        const updatedRows = [...formResponsesRows];
-        updatedRows.splice(rowIndex, 1);
+        // Update Local Spreadsheet Cache Lists in memory and shift remaining originalIndex values
+        const updatedRows = formResponsesRows.filter((_, i) => i !== rowIndex);
         setFormResponsesRows(updatedRows);
 
-        const updatedList = [...formResponsesList];
-        updatedList.splice(rowIndex, 1);
+        const updatedList = formResponsesList
+          .filter((item) => (item.originalIndex ?? -1) !== rowIndex)
+          .map((item) => {
+            const orig = item.originalIndex;
+            if (typeof orig === 'number' && orig > rowIndex) {
+              return { ...item, originalIndex: orig - 1 };
+            }
+            return item;
+          });
         setFormResponsesList(updatedList);
 
         // Update counts in central Forms List
         setForms(prev => prev.map(f => {
           if (f.id === activeFormForResponses.id) {
-            return { ...f, responsesCount: updatedRows.length, rawRows: updatedRows };
+            return { ...f, responsesCount: updatedList.length, rawRows: updatedRows };
           }
           return f;
         }));
@@ -1058,23 +1064,25 @@ export default function App() {
   const handleDeleteMultipleResponses = async (
     selectedItems: Array<{ responseId: string; email: string; timestamp: string; rowIndex: number }>
   ) => {
-    if (!token || !activeFormForResponses || !activeFormForResponses.linkedSheetId || selectedItems.length === 0) return;
+    if (!token || !activeFormForResponses || selectedItems.length === 0) return;
+    const appsScriptUrl = folderSettings['_global_']?.appsScriptUrl || activeFormForResponses.settings?.appsScriptUrl;
+
+    if (!activeFormForResponses.linkedSheetId && !appsScriptUrl) {
+      alert('Biểu mẫu chưa liên kết Google Sheets hoặc Apps Script Web App nên không thể thực hiện xóa phản hồi.');
+      return;
+    }
+
     setIsDeletingResponse(true);
 
     try {
-      // 1. Fetch metadata sheets list of the spreadsheet to resolve exact correct sheet Tab Name
-      const { sheetTitle } = await getLinkedSheetData(token, activeFormForResponses.linkedSheetId, activeFormForResponses.title);
-
-      // 2. Call Google Apps Script to delete response from Google Form (in parallel for each item since no-cors)
-      let formDeleteCount = 0;
+      // 1. Call Google Apps Script to delete responses from Google Form (in parallel if configured)
       let formErrors = 0;
-      const appsScriptUrl = folderSettings['_global_']?.appsScriptUrl || activeFormForResponses.settings?.appsScriptUrl;
-      
+
       if (appsScriptUrl) {
         await Promise.all(
           selectedItems.map(async (item) => {
             try {
-              await fetch('/api/apps-script-proxy', {
+              const proxyRes = await fetch('/api/apps-script-proxy', {
                 method: 'POST',
                 headers: {
                   'Content-Type': 'application/json',
@@ -1088,7 +1096,9 @@ export default function App() {
                   }
                 }),
               });
-              formDeleteCount++;
+              if (!proxyRes.ok) {
+                formErrors++;
+              }
             } catch (scriptErr) {
               console.error(`Lỗi khi gọi Apps Script để xóa câu trả lời ${item.responseId} trên Google Form:`, scriptErr);
               formErrors++;
@@ -1097,29 +1107,57 @@ export default function App() {
         );
       }
 
-      // 3. Extract row indices (represent index of the data rows array, i.e. 0-indexed relative to state list)
-      const targetRowIndices = selectedItems.map(item => item.rowIndex);
-
-      // Perform Google Sheets api delete
-      const success = await deleteSheetRows(
-        token,
-        activeFormForResponses.linkedSheetId,
-        sheetTitle,
-        targetRowIndices
+      // 2. Delete matching rows from linked Google Sheet (if linked)
+      let sheetSuccess = true;
+      const validRowIndices = Array.from(
+        new Set(selectedItems.map(item => item.rowIndex).filter(idx => Number.isInteger(idx) && idx >= 0))
       );
 
-      if (success) {
-        // Filter out deleted rows from local states
-        const updatedRows = formResponsesRows.filter((_, i) => !targetRowIndices.includes(i));
+      if (activeFormForResponses.linkedSheetId && validRowIndices.length > 0) {
+        const { sheetTitle } = await getLinkedSheetData(
+          token,
+          activeFormForResponses.linkedSheetId,
+          activeFormForResponses.title
+        );
+        sheetSuccess = await deleteSheetRows(
+          token,
+          activeFormForResponses.linkedSheetId,
+          sheetTitle,
+          validRowIndices
+        );
+      }
+
+      if (sheetSuccess) {
+        const deletedIndexSet = new Set(validRowIndices);
+        const deletedResponseIdSet = new Set(selectedItems.map(item => item.responseId));
+
+        // Update local rows and re-index remaining rows to keep subsequent deletions accurate
+        const updatedRows = activeFormForResponses.linkedSheetId
+          ? formResponsesRows.filter((_, i) => !deletedIndexSet.has(i))
+          : formResponsesRows;
         setFormResponsesRows(updatedRows);
 
-        const updatedList = formResponsesList.filter((_, i) => !targetRowIndices.includes(i));
+        const updatedList = formResponsesList
+          .filter((item) => {
+            if (activeFormForResponses.linkedSheetId && typeof item.originalIndex === 'number') {
+              return !deletedIndexSet.has(item.originalIndex);
+            }
+            return !deletedResponseIdSet.has(item.responseId);
+          })
+          .map((item) => {
+            const orig = item.originalIndex;
+            if (activeFormForResponses.linkedSheetId && typeof orig === 'number') {
+              const shift = validRowIndices.filter(delIdx => delIdx < orig).length;
+              return { ...item, originalIndex: orig - shift };
+            }
+            return item;
+          });
         setFormResponsesList(updatedList);
 
         // Update counts in central Forms List
         setForms(prev => prev.map(f => {
           if (f.id === activeFormForResponses.id) {
-            return { ...f, responsesCount: updatedRows.length, rawRows: updatedRows };
+            return { ...f, responsesCount: updatedList.length, rawRows: updatedRows };
           }
           return f;
         }));

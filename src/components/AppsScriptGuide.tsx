@@ -234,7 +234,7 @@ function doPost(e) {
     const formId = params.formId;
     
     if (action === "delete_response" && formId && params.responseId) {
-      const form = FormApp.openByUrl(formId); // Or ById
+      const form = FormApp.openById(formId);
       form.deleteResponse(params.responseId);
       
       return ContentService.createTextOutput(JSON.stringify({ status: "success", message: "Đã xóa thành công trong Form!" }))
@@ -242,7 +242,7 @@ function doPost(e) {
     }
     
     if (action === "delete_all_responses" && formId) {
-      const form = FormApp.openByUrl(formId); // Or ById
+      const form = FormApp.openById(formId);
       form.deleteAllResponses();
       
       return ContentService.createTextOutput(JSON.stringify({ status: "success", message: "Đã xóa toàn bộ phản hồi trong Form thành công!" }))
