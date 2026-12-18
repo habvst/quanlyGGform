@@ -206,7 +206,7 @@ export const MedConfirmModal: React.FC<MedConfirmModalProps> = ({
       aria-modal="true"
       aria-labelledby="med-confirm-title"
     >
-      <div className="w-full sm:max-w-md bg-white rounded-t-2xl sm:rounded-2xl border border-slate-200 shadow-2xl overflow-hidden animate-in max-h-[90dvh] flex flex-col">
+      <div className="w-full sm:max-w-md bg-white rounded-t-2xl sm:rounded-2xl border border-slate-200 shadow-2xl overflow-hidden animate-in max-h-90dvh-safe flex flex-col">
         <div className="p-5 sm:p-6 space-y-4 overflow-y-auto text-left">
           <div className="flex items-start justify-between gap-3">
             <div className="flex items-center gap-3">

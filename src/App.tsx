@@ -3,7 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, lazy, Suspense } from 'react';
+import { MotionConfig } from 'motion/react';
 import {
   initAuth, googleSignIn, logout, clearAccessToken
 } from './lib/firebase';
@@ -15,14 +16,19 @@ import {
 import {
   GoogleFormInfo, FormConfigSettings, DriveFolder, SystemNotification
 } from './types';
-import Dashboard from './components/Dashboard';
 import FormCard from './components/FormCard';
-import FormSettingsModal from './components/FormSettingsModal';
-import ResponsesList from './components/ResponsesList';
-import AppsScriptGuide from './components/AppsScriptGuide';
 import FolderTree from './components/FolderTree';
-import WordToFormCreator from './components/WordToFormCreator';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { CompatibilityBanner } from './components/CompatibilityBanner';
+import { detectBrowserEnvironment } from './lib/browserCompat';
+import { copyTextSafely } from './lib/clipboard';
 import { ToastContainer, ToastItem, MedEmptyState, MedBadge } from './components/ui';
+
+const Dashboard = lazy(() => import('./components/Dashboard'));
+const FormSettingsModal = lazy(() => import('./components/FormSettingsModal'));
+const ResponsesList = lazy(() => import('./components/ResponsesList'));
+const AppsScriptGuide = lazy(() => import('./components/AppsScriptGuide'));
+const WordToFormCreator = lazy(() => import('./components/WordToFormCreator'));
 
 import {
   FolderSync, ShieldCheck, LogOut, Grid, LayoutDashboard,
@@ -122,7 +128,15 @@ const isProcedureColumn = (header: string): boolean => {
   return isMatch;
 };
 
+const ModuleLoadingFallback: React.FC<{ label: string }> = ({ label }) => (
+  <div className="py-16 flex flex-col items-center justify-center bg-white rounded-2xl border border-slate-200 shadow-[var(--shadow-card)] text-center px-4">
+    <Loader2 className="h-8 w-8 text-[#0F766E] animate-spin" />
+    <p className="font-sans text-sm font-semibold text-[#172B3A] mt-3">{label}</p>
+  </div>
+);
+
 export default function App() {
+  const compatReport = useMemo(() => detectBrowserEnvironment(), []);
   const [user, setUser] = useState<any>(null);
   const [token, setToken] = useState<string | null>(null);
   const [needsAuth, setNeedsAuth] = useState(false);
@@ -1534,24 +1548,54 @@ export default function App() {
     }
   };
 
-  // Trigger loading state screen
-  if (isLoadingAuth) {
-    return (
-      <div className="min-h-screen bg-[#F8FAFC] flex flex-col items-center justify-center p-4">
-        <div className="w-12 h-12 rounded-2xl bg-[#F0FDFA] border border-[#CCFBF1] flex items-center justify-center mb-4">
-          <Loader2 className="h-6 w-6 text-[#0F766E] animate-spin" />
+  const renderAppView = () => {
+    if (compatReport.status === 'unsupported') {
+      return (
+        <div className="min-h-screen bg-[#F8FAFC] flex flex-col">
+          <CompatibilityBanner report={compatReport} />
+          <div className="flex-1 flex flex-col items-center justify-center p-4 sm:p-6">
+            <div className="w-full max-w-lg bg-white rounded-2xl border border-red-200 shadow-[var(--shadow-elevated)] p-6 sm:p-8 text-center space-y-4">
+              <div className="w-12 h-12 rounded-2xl bg-red-50 border border-red-200 text-red-600 flex items-center justify-center mx-auto">
+                <AlertCircle className="h-6 w-6" />
+              </div>
+              <h1 className="font-display text-lg font-bold text-[#172B3A]">
+                Trình duyệt chưa đáp ứng API tối thiểu cho MEDFORM OS
+              </h1>
+              <p className="text-xs sm:text-sm text-[#64748B] leading-relaxed">
+                Để bảo vệ dữ liệu y tế và kết nối Google Drive/Forms an toàn, vui lòng sử dụng Google Chrome 109 trở lên, Microsoft Edge, Firefox hoặc Safari phiên bản mới.
+              </p>
+              <ul className="text-left text-xs text-red-700 bg-red-50 border border-red-100 rounded-xl p-3.5 space-y-1">
+                {compatReport.blockingIssues.map((issue, idx) => (
+                  <li key={idx}>• {issue}</li>
+                ))}
+              </ul>
+            </div>
+          </div>
+          <ToastContainer toasts={toasts} onDismiss={dismissToast} />
         </div>
-        <p className="font-sans text-sm font-semibold text-[#172B3A]">Đang xác thực phiên làm việc MEDFORM OS...</p>
-      </div>
-    );
-  }
+      );
+    }
 
-  // LOGIN SCREEN
-  if (needsAuth || !user) {
-    return (
-      <div className="min-h-screen bg-[#F8FAFC] flex flex-col items-center justify-center p-4 sm:p-6">
-        <div className="w-full max-w-md bg-white rounded-2xl border border-slate-200 shadow-[var(--shadow-elevated)] overflow-hidden relative">
-          <div className="h-1.5 bg-[#0F766E]" />
+    // Trigger loading state screen
+    if (isLoadingAuth) {
+      return (
+        <div className="min-h-screen bg-[#F8FAFC] flex flex-col items-center justify-center p-4">
+          <div className="w-12 h-12 rounded-2xl bg-[#F0FDFA] border border-[#CCFBF1] flex items-center justify-center mb-4">
+            <Loader2 className="h-6 w-6 text-[#0F766E] animate-spin" />
+          </div>
+          <p className="font-sans text-sm font-semibold text-[#172B3A]">Đang xác thực phiên làm việc MEDFORM OS...</p>
+        </div>
+      );
+    }
+
+    // LOGIN SCREEN
+    if (needsAuth || !user) {
+      return (
+        <div className="min-h-screen bg-[#F8FAFC] flex flex-col">
+          <CompatibilityBanner report={compatReport} />
+          <div className="flex-1 flex flex-col items-center justify-center p-4 sm:p-6">
+            <div className="w-full max-w-md bg-white rounded-2xl border border-slate-200 shadow-[var(--shadow-elevated)] overflow-hidden relative">
+              <div className="h-1.5 bg-[#0F766E]" />
 
           <div className="p-6 sm:p-8 text-center space-y-6">
             <div className="space-y-3">
@@ -1663,10 +1707,14 @@ export default function App() {
                             </code>
                             <button
                               type="button"
-                              onClick={() => {
+                              onClick={async () => {
                                 if (typeof window !== 'undefined') {
-                                  navigator.clipboard.writeText(domain);
-                                  showToast('success', `Đã sao chép tên miền: ${domain}`, 'Đã sao chép');
+                                  const copied = await copyTextSafely(domain);
+                                  if (copied) {
+                                    showToast('success', `Đã sao chép tên miền: ${domain}`, 'Đã sao chép');
+                                  } else {
+                                    showToast('error', `Trình duyệt chặn tự động sao chép. Vui lòng bôi đen và Ctrl+C: ${domain}`, 'Không thể sao chép');
+                                  }
                                 }
                               }}
                               className="inline-flex items-center gap-1 px-2.5 py-1 bg-[#2563EB] hover:bg-blue-700 text-white rounded-md text-[11px] font-semibold transition-colors cursor-pointer shrink-0"
@@ -1729,6 +1777,7 @@ export default function App() {
             )}
           </div>
         </div>
+        </div>
         <ToastContainer toasts={toasts} onDismiss={dismissToast} />
       </div>
     );
@@ -1737,9 +1786,11 @@ export default function App() {
   // CONNECT DRIVE FOLDER STATE SCREEN
   if (!isFolderLoaded) {
     return (
-      <div className="min-h-screen bg-[#F8FAFC] flex flex-col items-center justify-center p-4 sm:p-6">
-        <div className="w-full max-w-2xl bg-white rounded-2xl border border-slate-200 shadow-[var(--shadow-elevated)] overflow-hidden text-left">
-          <div className="h-1.5 bg-[#0F766E]" />
+      <div className="min-h-screen bg-[#F8FAFC] flex flex-col">
+        <CompatibilityBanner report={compatReport} />
+        <div className="flex-1 flex flex-col items-center justify-center p-4 sm:p-6">
+          <div className="w-full max-w-2xl bg-white rounded-2xl border border-slate-200 shadow-[var(--shadow-elevated)] overflow-hidden text-left">
+            <div className="h-1.5 bg-[#0F766E]" />
 
           {/* Header bar */}
           <div className="px-5 py-4 sm:px-7 border-b border-slate-200 bg-slate-50/70 flex flex-wrap items-center justify-between gap-3">
@@ -1817,6 +1868,7 @@ export default function App() {
             </button>
           </div>
         </div>
+        </div>
         <ToastContainer toasts={toasts} onDismiss={dismissToast} />
       </div>
     );
@@ -1885,7 +1937,7 @@ export default function App() {
       <aside
         className={`
           fixed md:sticky top-0 left-0 z-40 md:z-20
-          h-[100dvh] shrink-0
+          h-dvh-safe shrink-0
           bg-[#101B2D] border-r border-slate-800/80 text-slate-200
           flex flex-col justify-between
           transition-[transform,width] duration-200 ease-out
@@ -2194,6 +2246,9 @@ export default function App() {
           </div>
         </header>
 
+        {/* Browser / Device Compatibility Banner (Non-blocking) */}
+        <CompatibilityBanner report={compatReport} />
+
         {/* Content Wrapper */}
         <main className="flex-1 p-3.5 sm:p-5 lg:p-8 max-w-7xl w-full mx-auto">
           {activeFormForResponses ? (
@@ -2205,22 +2260,30 @@ export default function App() {
                 </p>
               </div>
             ) : (
-              <ResponsesList
-                form={activeFormForResponses}
-                responses={formResponsesList}
-                headers={formResponsesHeaders}
-                rawRows={formResponsesRows}
-                onBack={() => {
-                  setActiveFormForResponses(null);
-                  handleConnectFolder();
-                }}
-                onRefresh={() => handleViewResponses(activeFormForResponses)}
-                onDeleteResponse={handleDeleteResponse}
-                onDeleteMultipleResponses={handleDeleteMultipleResponses}
-                isDeleting={isDeletingResponse}
-                onDeleteAllResponses={handleDeleteAllResponses}
-                isDeletingAll={isDeletingAll}
-              />
+              <ErrorBoundary
+                variant="section"
+                sectionName="Danh sách phản hồi"
+                onResetSection={() => setActiveFormForResponses(null)}
+              >
+                <Suspense fallback={<ModuleLoadingFallback label="Đang khởi tạo trình xem phản hồi..." />}>
+                  <ResponsesList
+                    form={activeFormForResponses}
+                    responses={formResponsesList}
+                    headers={formResponsesHeaders}
+                    rawRows={formResponsesRows}
+                    onBack={() => {
+                      setActiveFormForResponses(null);
+                      handleConnectFolder();
+                    }}
+                    onRefresh={() => handleViewResponses(activeFormForResponses)}
+                    onDeleteResponse={handleDeleteResponse}
+                    onDeleteMultipleResponses={handleDeleteMultipleResponses}
+                    isDeleting={isDeletingResponse}
+                    onDeleteAllResponses={handleDeleteAllResponses}
+                    isDeletingAll={isDeletingAll}
+                  />
+                </Suspense>
+              </ErrorBoundary>
             )
           ) : (
             <div className="space-y-6">
@@ -2390,42 +2453,66 @@ export default function App() {
               )}
 
               {activeTab === 'dashboard' && (
-                <Dashboard
-                  forms={forms}
-                  folderName={selectedFolderName}
-                  notifications={notifications}
-                  onMarkNotificationRead={(id) => {
-                    setNotifications(prev => prev.map(n => n.id === id ? { ...n, read: true } : n));
-                  }}
-                  onClearNotifications={() => setNotifications([])}
-                />
+                <ErrorBoundary
+                  variant="section"
+                  sectionName="Bảng vận hành"
+                  onResetSection={() => setActiveTab('forms')}
+                >
+                  <Suspense fallback={<ModuleLoadingFallback label="Đang tải bảng thống kê vận hành..." />}>
+                    <Dashboard
+                      forms={forms}
+                      folderName={selectedFolderName}
+                      notifications={notifications}
+                      onMarkNotificationRead={(id) => {
+                        setNotifications(prev => prev.map(n => n.id === id ? { ...n, read: true } : n));
+                      }}
+                      onClearNotifications={() => setNotifications([])}
+                    />
+                  </Suspense>
+                </ErrorBoundary>
               )}
 
               {activeTab === 'guide' && (
                 <div className="text-left">
-                  <AppsScriptGuide
-                    folderId={selectedFolderId || ''}
-                    folderName={selectedFolderName || ''}
-                    globalAppsScriptUrl={globalAppsScriptUrl}
-                    setGlobalAppsScriptUrl={setGlobalAppsScriptUrl}
-                    onSaveGlobalAppsScript={handleSaveGlobalAppsScript}
-                    isSavingGlobalAppsScript={isSavingGlobalAppsScript}
-                  />
+                  <ErrorBoundary
+                    variant="section"
+                    sectionName="Cấu hình Apps Script"
+                    onResetSection={() => setActiveTab('forms')}
+                  >
+                    <Suspense fallback={<ModuleLoadingFallback label="Đang tải cấu hình Apps Script..." />}>
+                      <AppsScriptGuide
+                        folderId={selectedFolderId || ''}
+                        folderName={selectedFolderName || ''}
+                        globalAppsScriptUrl={globalAppsScriptUrl}
+                        setGlobalAppsScriptUrl={setGlobalAppsScriptUrl}
+                        onSaveGlobalAppsScript={handleSaveGlobalAppsScript}
+                        isSavingGlobalAppsScript={isSavingGlobalAppsScript}
+                      />
+                    </Suspense>
+                  </ErrorBoundary>
                 </div>
               )}
 
               {activeTab === 'docx' && (
                 <div className="text-left">
-                  <WordToFormCreator
-                    token={token || ''}
-                    folderId={selectedFolderId || ''}
-                    folderName={selectedFolderName || ''}
-                    globalAppsScriptUrl={globalAppsScriptUrl}
-                    onSuccess={() => {
-                      setActiveTab('forms');
-                      handleConnectFolder();
-                    }}
-                  />
+                  <ErrorBoundary
+                    variant="section"
+                    sectionName="Tạo Form từ Word"
+                    onResetSection={() => setActiveTab('forms')}
+                  >
+                    <Suspense fallback={<ModuleLoadingFallback label="Đang nạp bộ đọc tài liệu Word (.docx)..." />}>
+                      <WordToFormCreator
+                        token={token || ''}
+                        folderId={selectedFolderId || ''}
+                        folderName={selectedFolderName || ''}
+                        globalAppsScriptUrl={globalAppsScriptUrl}
+                        onSuccess={() => {
+                          setActiveTab('forms');
+                          handleConnectFolder();
+                        }}
+                      />
+                    </Suspense>
+                  </ErrorBoundary>
                 </div>
               )}
             </div>
@@ -2435,19 +2522,34 @@ export default function App() {
 
       {/* Settings Dialog Modal */}
       {activeFormForSettings && (
-        <FormSettingsModal
-          isOpen={!!activeFormForSettings}
-          onClose={() => setActiveFormForSettings(null)}
-          form={activeFormForSettings}
-          onSave={handleSaveFormSettings}
-          onToggleStatus={handleToggleFormStatus}
-          token={token}
-          globalAppsScriptUrl={globalAppsScriptUrl}
-        />
+        <ErrorBoundary
+          variant="section"
+          sectionName="Cài đặt biểu mẫu"
+          onResetSection={() => setActiveFormForSettings(null)}
+        >
+          <Suspense fallback={null}>
+            <FormSettingsModal
+              isOpen={!!activeFormForSettings}
+              onClose={() => setActiveFormForSettings(null)}
+              form={activeFormForSettings}
+              onSave={handleSaveFormSettings}
+              onToggleStatus={handleToggleFormStatus}
+              token={token}
+              globalAppsScriptUrl={globalAppsScriptUrl}
+            />
+          </Suspense>
+        </ErrorBoundary>
       )}
 
       {/* Non-blocking System Toast Notifications */}
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
     </div>
+  );
+  };
+
+  return (
+    <MotionConfig reducedMotion={compatReport.shouldReduceEffects ? 'always' : 'user'}>
+      {renderAppView()}
+    </MotionConfig>
   );
 }

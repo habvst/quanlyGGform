@@ -5,6 +5,7 @@
 
 import React, { useState } from 'react';
 import { Clipboard, Check, HelpCircle, Activity, FileCode, Calendar, Globe, Save, AlertCircle, Loader2, Clock, Zap } from 'lucide-react';
+import { copyTextSafely } from '../lib/clipboard';
 
 interface AppsScriptGuideProps {
   folderId: string;
@@ -573,10 +574,12 @@ function doPost(e) {
 }
 `;
 
-  const copyToClipboard = () => {
-    navigator.clipboard.writeText(appsScriptCode);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+  const copyToClipboard = async () => {
+    const ok = await copyTextSafely(appsScriptCode);
+    if (ok) {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    }
   };
 
   const handleVerifyAndEnableCloudTrigger = async () => {

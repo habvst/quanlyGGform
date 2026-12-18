@@ -19,6 +19,8 @@ import {
   User,
   Clock,
   X,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
 import { FormResponseData, GoogleFormInfo } from '../types';
 import jsPDF from 'jspdf';
@@ -340,6 +342,21 @@ export default function ResponsesList({
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [showBulkDeleteConfirm, setShowBulkDeleteConfirm] = useState(false);
   const lastClickedIdxRef = useRef<number | null>(null);
+  const [currentPage, setCurrentPage] = useState<number>(1);
+  const [pageSize, setPageSize] = useState<number>(25);
+
+  const effectivePageSize = pageSize === 0 ? Math.max(1, filteredResponses.length) : pageSize;
+  const totalPages = Math.max(1, Math.ceil(filteredResponses.length / effectivePageSize));
+  const safeCurrentPage = Math.min(currentPage, totalPages);
+  const pageStartIndex = (safeCurrentPage - 1) * effectivePageSize;
+  const paginatedResponses =
+    pageSize === 0
+      ? filteredResponses
+      : filteredResponses.slice(pageStartIndex, pageStartIndex + effectivePageSize);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [searchTerm, filterEmail, sortOrder, form.id, pageSize]);
 
   useEffect(() => {
     const handleEsc = (e: KeyboardEvent) => {
@@ -866,7 +883,8 @@ export default function ResponsesList({
             {/* Simple Mode */}
             {viewMode === 'simple' && (
               <div className="p-3.5 sm:p-4 space-y-2.5">
-                {filteredResponses.map((res, index) => {
+                {paginatedResponses.map((res, idxOnPage) => {
+                  const index = pageStartIndex + idxOnPage;
                   const actualRowIdx =
                     res.originalIndex !== undefined
                       ? res.originalIndex
@@ -1009,7 +1027,8 @@ export default function ResponsesList({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 text-[#172B3A] text-xs sm:text-[13px]">
-                      {filteredResponses.map((res, index) => {
+                      {paginatedResponses.map((res, idxOnPage) => {
+                        const index = pageStartIndex + idxOnPage;
                         const actualRowIdx =
                           res.originalIndex !== undefined
                             ? res.originalIndex
@@ -1106,7 +1125,8 @@ export default function ResponsesList({
 
                 {/* Mobile Single-Column Cards (Clean selection state without border-l-4) */}
                 <div className="block md:hidden divide-y divide-slate-200">
-                  {filteredResponses.map((res, index) => {
+                  {paginatedResponses.map((res, idxOnPage) => {
+                    const index = pageStartIndex + idxOnPage;
                     const actualRowIdx =
                       res.originalIndex !== undefined
                         ? res.originalIndex
@@ -1201,6 +1221,60 @@ export default function ResponsesList({
                 </div>
               </>
             )}
+            {/* Pagination Footer */}
+            {filteredResponses.length > 0 && (
+              <div className="px-4 sm:px-5 py-3.5 bg-[#F8FAFC] border-t border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2 text-xs text-[#64748B]">
+                  <span className="tabular-nums">
+                    Hiển thị{' '}
+                    <strong className="text-[#172B3A]">
+                      {pageStartIndex + 1}–{Math.min(pageStartIndex + paginatedResponses.length, filteredResponses.length)}
+                    </strong>{' '}
+                    trên <strong className="text-[#172B3A]">{filteredResponses.length}</strong> bản ghi
+                  </span>
+                  <span className="text-slate-300" aria-hidden="true">·</span>
+                  <label className="inline-flex items-center gap-1.5">
+                    <span>Mỗi trang:</span>
+                    <select
+                      value={pageSize}
+                      onChange={(e) => setPageSize(Number(e.target.value))}
+                      className="min-h-[34px] px-2 py-1 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-[#172B3A] cursor-pointer outline-none"
+                    >
+                      <option value={25}>25</option>
+                      <option value={50}>50</option>
+                      <option value={100}>100</option>
+                      <option value={0}>Tất cả</option>
+                    </select>
+                  </label>
+                </div>
+
+                {totalPages > 1 && (
+                  <div className="flex items-center justify-between sm:justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                      disabled={safeCurrentPage <= 1}
+                      className="min-h-[38px] px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 text-xs font-semibold text-[#172B3A] inline-flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed"
+                    >
+                      <ChevronLeft className="h-3.5 w-3.5" />
+                      <span>Trước</span>
+                    </button>
+                    <span className="text-xs font-mono tabular-nums font-semibold text-[#172B3A] px-2">
+                      Trang {safeCurrentPage} / {totalPages}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                      disabled={safeCurrentPage >= totalPages}
+                      className="min-h-[38px] px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 text-xs font-semibold text-[#172B3A] inline-flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed"
+                    >
+                      <span>Sau</span>
+                      <ChevronRight className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
           </>
         )}
       </div>
@@ -1266,7 +1340,7 @@ export default function ResponsesList({
         >
           <div className="fixed inset-0 bg-[#101B2D]/60 backdrop-blur-3xs" onClick={() => setShowBulkDeleteConfirm(false)} />
 
-          <div className="bg-white rounded-t-2xl sm:rounded-2xl border border-slate-200 shadow-2xl max-w-lg w-full relative z-10 flex flex-col max-h-[90dvh] overflow-hidden animate-in">
+          <div className="bg-white rounded-t-2xl sm:rounded-2xl border border-slate-200 shadow-2xl max-w-lg w-full relative z-10 flex flex-col max-h-90dvh-safe overflow-hidden animate-in">
             <div className="p-5 sm:p-6 space-y-4 overflow-y-auto text-left">
               <div className="flex items-center gap-3 text-red-600">
                 <div className="p-2.5 bg-red-50 rounded-xl border border-red-100 shrink-0">

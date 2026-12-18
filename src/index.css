@@ -238,6 +238,35 @@
   animation: chrome109FadeIn 0.18s ease-out both;
 }
 
+/* Viewport height helpers with 100vh fallback for pre-108 Chromium & older mobile WebViews */
+.h-dvh-safe {
+  height: 100vh;
+  height: 100dvh;
+}
+
+.max-h-90dvh-safe {
+  max-height: 90vh;
+  max-height: 90dvh;
+}
+
+.max-h-92dvh-safe {
+  max-height: 92vh;
+  max-height: 92dvh;
+}
+
+/* Legacy / low-spec adaptation rules applied via feature detection */
+html.medform-no-backdrop .backdrop-blur-3xs,
+html.medform-no-backdrop .backdrop-blur-sm,
+html.medform-no-backdrop .backdrop-blur-md {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
+html.medform-reduced-effects .animate-in,
+html.medform-reduced-effects .animate-fade-in {
+  animation-duration: 0.01ms !important;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-in,
   .animate-fade-in,
