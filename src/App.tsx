@@ -149,6 +149,9 @@ export default function App() {
   const [selectedFolderName, setSelectedFolderName] = useState<string>('');
   const [isConnectingFolder, setIsConnectingFolder] = useState(false);
   const [isFolderLoaded, setIsFolderLoaded] = useState(false);
+  const [showSidebarFolderTree, setShowSidebarFolderTree] = useState(false);
+  const [pendingFolderId, setPendingFolderId] = useState<string>('');
+  const [pendingFolderName, setPendingFolderName] = useState<string>('');
 
   // Forms in selected folder
   const [forms, setForms] = useState<GoogleFormInfo[]>([]);
@@ -469,28 +472,52 @@ export default function App() {
   const handleLogout = async () => {
     await logout();
     setIsFolderLoaded(false);
+    setShowSidebarFolderTree(false);
+    setPendingFolderId('');
+    setPendingFolderName('');
     setForms([]);
     setNotifications([]);
   };
 
+  const handleToggleSidebarFolderTree = () => {
+    setShowSidebarFolderTree((prev) => {
+      const next = !prev;
+      if (next) {
+        setSidebarCollapsed(false);
+        setPendingFolderId(selectedFolderId);
+        setPendingFolderName(selectedFolderName);
+      }
+      return next;
+    });
+  };
+
+  const handleCancelFolderSwitch = () => {
+    setShowSidebarFolderTree(false);
+    setPendingFolderId(selectedFolderId);
+    setPendingFolderName(selectedFolderName);
+  };
+
   // 2. Fetch all Google Forms and settings in the connected Drive Folder
-  const handleConnectFolder = async () => {
-    if (!selectedFolderId || !token) return;
+  const handleConnectFolder = async (targetFolderId?: string, targetFolderName?: string) => {
+    const folderIdToLoad = targetFolderId || selectedFolderId;
+    if (!folderIdToLoad || !token) return;
+
+    const isSwitchingFolder = isFolderLoaded && folderIdToLoad !== selectedFolderId;
+    const selectedObj = folders.find(f => f.id === folderIdToLoad);
+    const folderNameToLoad =
+      targetFolderName ||
+      (selectedObj ? selectedObj.name : '') ||
+      (folderIdToLoad === selectedFolderId ? selectedFolderName : '') ||
+      'Thư mục đã chọn';
+
     setIsConnectingFolder(true);
-    
-    // Find folder object to get name
-    const selectedObj = folders.find(f => f.id === selectedFolderId);
-    const folderName = selectedObj ? selectedObj.name : 'Thư mục đã chọn';
-    setSelectedFolderName(folderName);
 
     try {
-      // Step A: Load stored settings from JSON config file inside the selected folder
-      const { settings, fileId } = await loadFolderSettings(token, selectedFolderId);
-      setConfigFileId(fileId);
-      setFolderSettings(settings);
+      // Step A: Load stored settings from JSON config file inside the target folder
+      const { settings, fileId } = await loadFolderSettings(token, folderIdToLoad);
 
-      // Step B: Scan selected folder AND all nested subfolders for forms and spreadsheets
-      const { forms: scannedForms, sheets: scannedSheets } = await getFolderContents(token, selectedFolderId, {
+      // Step B: Scan target folder AND all nested subfolders for forms and spreadsheets
+      const { forms: scannedForms, sheets: scannedSheets } = await getFolderContents(token, folderIdToLoad, {
         includeSubfolders: true,
         knownFolders: folders,
       });
@@ -691,7 +718,7 @@ export default function App() {
       }
 
       if (hasPendingSettingsSync) {
-        saveFolderSettings(token, selectedFolderId, settings, fileId)
+        saveFolderSettings(token, folderIdToLoad, settings, fileId)
           .then((savedId) => {
             if (savedId) setConfigFileId(savedId);
             setFolderSettings({ ...settings });
@@ -699,10 +726,31 @@ export default function App() {
           .catch(() => {});
       }
 
+      // Commit the newly loaded folder atomically so the previous right-side view stays intact until confirmed & loaded
+      setSelectedFolderId(folderIdToLoad);
+      setSelectedFolderName(folderNameToLoad);
+      setConfigFileId(fileId);
+      setFolderSettings(settings);
       setForms(fullyLoadedForms);
       setNotifications([]);
       setIsFolderLoaded(true);
       setActiveTab('forms');
+
+      if (isSwitchingFolder) {
+        setActiveFormForResponses(null);
+        setActiveFormForSettings(null);
+        setSearchTerm('');
+        setShowOnlyAcceptingResponses(false);
+        setShowSidebarFolderTree(false);
+        setPendingFolderId(folderIdToLoad);
+        setPendingFolderName(folderNameToLoad);
+        setMobileMenuOpen(false);
+        showToast(
+          'success',
+          `Đã nạp ${fullyLoadedForms.length} biểu mẫu từ thư mục "${folderNameToLoad}".`,
+          'Đã chuyển thư mục'
+        );
+      }
     } catch (err: any) {
       const errMsg = err?.message || '';
       if (errMsg.includes('TOKEN_EXPIRED') || errMsg.includes('401')) {
@@ -1850,7 +1898,7 @@ export default function App() {
 
             <button
               type="button"
-              onClick={handleConnectFolder}
+              onClick={() => handleConnectFolder()}
               disabled={!selectedFolderId || isConnectingFolder}
               className="w-full min-h-[48px] flex items-center justify-center gap-2 bg-[#0F766E] hover:bg-[#0D5E58] disabled:bg-slate-100 disabled:text-slate-400 text-white rounded-xl px-5 py-3 text-sm font-semibold transition-colors cursor-pointer disabled:cursor-not-allowed"
             >
@@ -1913,7 +1961,7 @@ export default function App() {
         <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
-            onClick={handleConnectFolder}
+            onClick={() => handleConnectFolder()}
             disabled={isConnectingFolder}
             className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-xl border border-slate-200 bg-white text-[#64748B] hover:text-[#0F766E] hover:bg-slate-50 transition-colors cursor-pointer disabled:opacity-50"
             title="Làm mới dữ liệu thư mục"
@@ -1941,7 +1989,7 @@ export default function App() {
           bg-[#101B2D] border-r border-slate-800/80 text-slate-200
           flex flex-col justify-between
           transition-[transform,width] duration-200 ease-out
-          ${sidebarCollapsed ? 'w-72 md:w-[76px]' : 'w-72 md:w-64'}
+          ${sidebarCollapsed ? 'w-72 md:w-[76px]' : showSidebarFolderTree ? 'w-[320px] max-w-[92vw] md:w-80' : 'w-72 md:w-64'}
           ${mobileMenuOpen ? 'translate-x-0' : '-translate-x-full md:translate-x-0'}
         `}
       >
@@ -1987,9 +2035,10 @@ export default function App() {
             <button
               type="button"
               onClick={() => {
-                setIsFolderLoaded(false);
-                setForms([]);
-                setMobileMenuOpen(false);
+                setSidebarCollapsed(false);
+                setPendingFolderId(selectedFolderId);
+                setPendingFolderName(selectedFolderName);
+                setShowSidebarFolderTree(true);
               }}
               className="hidden md:flex w-full h-11 items-center justify-center rounded-xl bg-slate-800/80 hover:bg-[#0F766E] text-slate-300 hover:text-white transition-colors cursor-pointer"
               title={`Thư mục: ${selectedFolderName || 'Chưa chọn'} (Nhấn để chuyển thư mục)`}
@@ -1999,9 +2048,22 @@ export default function App() {
           ) : null}
 
           <div className={`bg-slate-900/80 border border-slate-800 rounded-xl p-3.5 space-y-2.5 text-left ${sidebarCollapsed ? 'md:hidden' : ''}`}>
-            <div className="flex items-center gap-2 text-slate-400">
-              <Folder className="h-3.5 w-3.5 text-[#14B8A6] shrink-0" />
-              <span className="text-[11px] font-semibold text-slate-400">Hồ sơ khảo sát chính</span>
+            <div className="flex items-center justify-between gap-2 text-slate-400">
+              <div className="flex items-center gap-2 min-w-0">
+                <Folder className="h-3.5 w-3.5 text-[#14B8A6] shrink-0" />
+                <span className="text-[11px] font-semibold text-slate-400 truncate">Hồ sơ khảo sát chính</span>
+              </div>
+              {showSidebarFolderTree && (
+                <button
+                  type="button"
+                  onClick={handleCancelFolderSwitch}
+                  className="w-6 h-6 rounded-md inline-flex items-center justify-center text-slate-400 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
+                  title="Đóng cây thư mục"
+                  aria-label="Đóng cây thư mục"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
             </div>
             <div className="space-y-0.5 min-w-0">
               <p className="text-xs font-bold text-white leading-snug truncate" title={selectedFolderName}>
@@ -2013,17 +2075,71 @@ export default function App() {
             </div>
             <button
               type="button"
-              onClick={() => {
-                setIsFolderLoaded(false);
-                setForms([]);
-                setMobileMenuOpen(false);
-              }}
-              className="w-full min-h-[36px] bg-slate-800 hover:bg-[#0F766E] text-slate-200 hover:text-white px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer flex items-center justify-center gap-1.5"
-              title="Đổi thư mục Drive lưu trữ"
+              onClick={handleToggleSidebarFolderTree}
+              className={`w-full min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer flex items-center justify-center gap-1.5 ${
+                showSidebarFolderTree
+                  ? 'bg-[#0F766E]/25 border border-[#14B8A6]/40 text-[#5EEAD4] hover:bg-[#0F766E]/35'
+                  : 'bg-slate-800 hover:bg-[#0F766E] text-slate-200 hover:text-white'
+              }`}
+              title={showSidebarFolderTree ? 'Ẩn cây thư mục Drive' : 'Mở cây thư mục Drive ngay trong menu'}
             >
               <FolderSync className="h-3.5 w-3.5" />
-              <span>Chuyển thư mục</span>
+              <span>{showSidebarFolderTree ? 'Ẩn cây thư mục' : 'Chuyển thư mục'}</span>
             </button>
+
+            {showSidebarFolderTree && (
+              <div className="pt-2.5 mt-1 border-t border-slate-800 space-y-2.5">
+                <FolderTree
+                  variant="dark"
+                  folders={folders}
+                  selectedFolderId={pendingFolderId || selectedFolderId}
+                  onSelectFolder={(id, name) => {
+                    setPendingFolderId(id);
+                    setPendingFolderName(name);
+                  }}
+                />
+
+                {pendingFolderId && pendingFolderId !== selectedFolderId ? (
+                  <p className="text-[11px] text-[#5EEAD4] leading-snug px-0.5">
+                    Đã chọn thư mục mới:{' '}
+                    <span className="font-semibold text-white">{pendingFolderName}</span>. Danh sách bên phải sẽ giữ nguyên cho đến khi xác nhận.
+                  </p>
+                ) : (
+                  <p className="text-[11px] text-slate-400 leading-snug px-0.5">
+                    Chọn một thư mục khác trên cây rồi nhấn xác nhận để nạp biểu mẫu mới.
+                  </p>
+                )}
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleCancelFolderSwitch}
+                    disabled={isConnectingFolder}
+                    className="min-h-[36px] px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-900 hover:bg-slate-800 text-slate-300 hover:text-white text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    Hủy
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleConnectFolder(pendingFolderId, pendingFolderName)}
+                    disabled={!pendingFolderId || pendingFolderId === selectedFolderId || isConnectingFolder}
+                    className="flex-1 min-h-[36px] px-3 py-1.5 rounded-lg bg-[#0F766E] hover:bg-[#0D5E58] disabled:bg-slate-800 disabled:text-slate-500 text-white text-xs font-semibold transition-colors cursor-pointer disabled:cursor-not-allowed inline-flex items-center justify-center gap-1.5"
+                  >
+                    {isConnectingFolder ? (
+                      <>
+                        <RefreshCw className="h-3.5 w-3.5 animate-spin shrink-0" />
+                        <span>Đang tải...</span>
+                      </>
+                    ) : (
+                      <>
+                        <FolderSync className="h-3.5 w-3.5 shrink-0" />
+                        <span>Xác nhận tải Form</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Navigation Menu */}
@@ -2235,7 +2351,7 @@ export default function App() {
             </MedBadge>
             <button
               type="button"
-              onClick={handleConnectFolder}
+              onClick={() => handleConnectFolder()}
               disabled={isConnectingFolder}
               className="min-h-[40px] inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-[#172B3A] transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
               title="Quét lại toàn bộ thư mục và cập nhật số lượng phản hồi"
@@ -2391,8 +2507,11 @@ export default function App() {
                           <button
                             type="button"
                             onClick={() => {
-                              setIsFolderLoaded(false);
-                              setForms([]);
+                              setSidebarCollapsed(false);
+                              setPendingFolderId(selectedFolderId);
+                              setPendingFolderName(selectedFolderName);
+                              setShowSidebarFolderTree(true);
+                              setMobileMenuOpen(true);
                             }}
                             className="min-h-[44px] inline-flex items-center gap-2 px-4 py-2.5 border border-slate-200 hover:bg-slate-50 text-[#172B3A] bg-white rounded-xl text-xs font-semibold transition-colors cursor-pointer"
                           >
