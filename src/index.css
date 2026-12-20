@@ -66,6 +66,7 @@
     color: #172B3A;
     background-color: #F8FAFC;
     overflow-x: hidden;
+    overflow-x: clip;
   }
 
   /* Ensure placeholder opacity works in Chrome 109 (no color-mix support) */

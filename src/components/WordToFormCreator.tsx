@@ -3,25 +3,72 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useRef } from 'react';
-import mammoth from 'mammoth';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { getFolderContents } from '../lib/googleApi';
-import { 
-  UploadCloud, FileText, CheckCircle2, RefreshCw, 
-  Settings, Loader2, Play, AlertCircle, Plus, Trash2, 
-  Check, ArrowRight, Eye, Sparkles, FileSpreadsheet, ChevronRight, X
+import {
+  AlertCircle,
+  AlertTriangle,
+  ArrowLeft,
+  ArrowRight,
+  Check,
+  CheckCircle2,
+  ClipboardCheck,
+  Copy,
+  ExternalLink,
+  FileImage,
+  FileSpreadsheet,
+  FileText,
+  FolderPlus,
+  HelpCircle,
+  Layers,
+  Loader2,
+  Play,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  Settings,
+  ShieldCheck,
+  Sparkles,
+  Trash2,
+  UploadCloud,
 } from 'lucide-react';
+import {
+  addQuestionsREST,
+  createFormREST,
+  createSpreadsheetREST,
+  FormQuestionRESTInput,
+  getFolderContents,
+  moveFileToFolder,
+  verifyCreatedFormREST,
+} from '../lib/googleApi';
+import { copyTextSafely } from '../lib/clipboard';
+import {
+  detectDocumentFormat,
+  extractRichDocx,
+  fileToBase64,
+  MAX_UPLOAD_SIZE_BYTES,
+} from '../lib/docxExtractor';
+import {
+  applyAnswerKeysAndValidate,
+  buildQuizDocumentFromAiResult,
+  getCorrectAnswerLabels,
+  parseStructuredQuizText,
+  validateQuizDocument,
+} from '../lib/quizDocumentParser';
+import {
+  CreatedFormSummary,
+  DEFAULT_PIPELINE_STEPS,
+  ParsedQuizDocument,
+  ParsedQuizQuestion,
+  PipelineStepState,
+  QuizFormCreationConfig,
+  QuizGroup,
+} from '../lib/quizTypes';
+import QuizQuestionEditorCard from './QuizQuestionEditorCard';
 
-interface ParsedQuestion {
-  id: string;
-  title: string;
-  type: 'TEXT' | 'PARAGRAPH' | 'MULTIPLE_CHOICE' | 'CHECKBOX' | 'DROP_DOWN';
-  options: string[];
-  required: boolean;
-  points?: number;
-  correctAnswer?: string;
-}
+const DRAFT_STORAGE_KEY = 'medform_quiz_draft_v2';
+const OPTION_LABELS = 'ABCDEFGHIJKL'.split('');
 
 interface WordToFormCreatorProps {
   token: string;
@@ -31,544 +78,495 @@ interface WordToFormCreatorProps {
   onSuccess: () => void;
 }
 
-function htmlToCleanLines(html: string): string {
-  let processed = html;
-  
-  // Replace paragraph-closing / block-closing tags or opening block tags with a newline
-  processed = processed.replace(/<\/(p|div|h1|h2|h3|h4|h5|h6|li|tr|dd|dt)>/gi, '\n');
-  processed = processed.replace(/<(br|hr)\s*\/?>/gi, '\n');
-  
-  // Replace opening block tags with empty since they will end with a newline
-  processed = processed.replace(/<(p|div|h1|h2|h3|h4|h5|h6|li|tr|dd|dt)[^>]*>/gi, '');
-  
-  // Remove other tags except bold, italic, underline
-  processed = processed.replace(/<(?!\/?(?:strong|b|em|i)\b)[^>]+>/gi, '');
-  
-  // Decode HTML entities
-  processed = processed
-    .replace(/&nbsp;/g, ' ')
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'");
-    
-  return processed;
+type WorkflowStage = 1 | 2 | 3 | 4 | 5 | 6;
+type QuestionFilter = 'all' | 'warnings' | 'needs_review' | 'missing' | 'excluded';
+type ParserEngineChoice = 'ai' | 'structured_local';
+
+interface SavedDraftPayload {
+  savedAt: string;
+  doc: ParsedQuizDocument;
+  config: QuizFormCreationConfig;
+  stage: WorkflowStage;
 }
 
-function checkAndCleanCorrectOption(optText: string): { isCorrect: boolean; cleaned: string } {
-  let cleaned = optText.trim();
-  let isCorrect = false;
-
-  // 1. Double asterisks: **option**
-  if (cleaned.startsWith('**') && cleaned.endsWith('**') && cleaned.length > 4) {
-    isCorrect = true;
-    cleaned = cleaned.slice(2, -2).trim();
-  }
-  // 2. Double underscores: __option__
-  else if (cleaned.startsWith('__') && cleaned.endsWith('__') && cleaned.length > 4) {
-    isCorrect = true;
-    cleaned = cleaned.slice(2, -2).trim();
-  }
-  // 3. HTML bold: <b>option</b> or <strong>option</strong>
-  else if (cleaned.toLowerCase().startsWith('<b>') && cleaned.toLowerCase().endsWith('</b>')) {
-    isCorrect = true;
-    cleaned = cleaned.slice(3, -4).trim();
-  }
-  else if (cleaned.toLowerCase().startsWith('<strong>') && cleaned.toLowerCase().endsWith('</strong>')) {
-    isCorrect = true;
-    cleaned = cleaned.slice(8, -9).trim();
-  }
-  // 4. Single asterisk wrapped: *option*
-  else if (cleaned.startsWith('*') && cleaned.endsWith('*') && cleaned.length > 2) {
-    isCorrect = true;
-    cleaned = cleaned.slice(1, -1).trim();
-  }
-  // 5. Starts or ends with *
-  else if (cleaned.startsWith('*') && cleaned.length > 1) {
-    isCorrect = true;
-    cleaned = cleaned.slice(1).trim();
-  }
-  else if (cleaned.endsWith('*') && cleaned.length > 1) {
-    isCorrect = true;
-    cleaned = cleaned.slice(0, -1).trim();
-  }
-
-  return { isCorrect, cleaned };
-}
-
-function parseChoiceLine(line: string): { isChoice: boolean; letter: string; optText: string; isCorrect: boolean } | null {
-  const trimmed = line.trim();
-  if (!trimmed) return null;
-
-  let isCorrect = false;
-
-  // Rule 1: check if original trimmed string has bold tags or markers
-  if (
-    trimmed.includes('**') || 
-    trimmed.includes('__') || 
-    /<\/?b>/i.test(trimmed) || 
-    /<\/?strong>/i.test(trimmed)
-  ) {
-    isCorrect = true;
-  }
-
-  // Rule 2: check if it has single asterisks wrapping
-  if (trimmed.startsWith('*') && trimmed.endsWith('*') && trimmed.length > 2) {
-    isCorrect = true;
-  }
-
-  // Clean the text of standard wrappers
-  let cleaned = trimmed
-    .replace(/\*\*|__/g, '')
-    .replace(/<\/?b>|<\/?strong>|<\/?em>|<\/?i>/gi, '')
-    .trim();
-
-  // Handle prefixed stars/bullets followed by a Choice, e.g. "* A. option" or "+ B. option"
-  const starredChoiceLinePattern = /^\s*[\*\+•]\s*([A-Fa-f])\s*[\s\.:\)-]+\s*(.*)$/i;
-  const starPrefixedMatch = cleaned.match(starredChoiceLinePattern);
-  if (starPrefixedMatch) {
-    isCorrect = true;
-    cleaned = `${starPrefixedMatch[1]}. ${starPrefixedMatch[2]}`;
-  }
-
-  // If there are outer single asterisks/underscores wrapping, strip them and mark as correct
-  if (cleaned.startsWith('*') && cleaned.endsWith('*') && cleaned.length > 2) {
-    isCorrect = true;
-    cleaned = cleaned.slice(1, -1).trim();
-  }
-  if (cleaned.startsWith('_') && cleaned.endsWith('_') && cleaned.length > 2) {
-    isCorrect = true;
-    cleaned = cleaned.slice(1, -1).trim();
-  }
-
-  // Match standard choice pattern (A. option, A) option, A Option)
-  const choicePattern = /^\s*([A-Fa-f]|[o\-*+•])\s*[\s\.:\)-]+\s*(.*)$/;
-  const match = cleaned.match(choicePattern);
-  if (!match) return null;
-
-  const letter = match[1];
-  let optText = match[2].trim();
-
-  const isBullet = /^[o\-*+•]$/.test(letter);
-
-  if (!isBullet) {
-    // Check if optText starts or ends with asterisk
-    if (optText.startsWith('*') && optText.length > 1) {
-      isCorrect = true;
-      optText = optText.slice(1).trim();
-    }
-    if (optText.endsWith('*') && optText.length > 1) {
-      isCorrect = true;
-      optText = optText.slice(0, -1).trim();
-    }
-  }
-
-  // General clean up
-  optText = optText
-    .replace(/\*\*|__/g, '')
-    .replace(/<\/?b>|<\/?strong>|<\/?em>|<\/?i>/gi, '')
-    .replace(/^\s*\*\s*|\s*\*\s*$/g, '')
-    .trim();
-
-  return {
-    isChoice: true,
-    letter,
-    optText,
-    isCorrect
-  };
-}
-
-export function parseTextToQuestions(text: string): { title: string; description: string; questions: ParsedQuestion[] } {
-  const lines = text.split('\n').map(line => line.trim()).filter(line => line.length > 0);
-  const questions: ParsedQuestion[] = [];
-  
-  let currentWordTitle = '';
-  let currentWordDesc = '';
-  let currentQuestion: ParsedQuestion | null = null;
-  
-  const questionPattern = /^\s*(?:Câu|Question|\d+)\s*[\s\.:\)-]+\s*(.*)$/i;
-  const inlineChoicePattern = /(?:^|\s+)([A-D])[\.\)]\s*([^\s][^A-D]*?)(?=(?:\s+[B-D][\.\)])|$)/gi;
-
-  let startIndex = 0;
-  if (lines.length > 0) {
-    const cleanedFirst = lines[0].replace(/\*\*|__/g, '').replace(/<\/?b>|<\/?strong>/gi, '').trim();
-    if (!questionPattern.test(cleanedFirst) && !parseChoiceLine(lines[0])) {
-      currentWordTitle = cleanedFirst;
-      startIndex = 1;
-      
-      if (lines.length > 1) {
-        const cleanedSecond = lines[1].replace(/\*\*|__/g, '').replace(/<\/?b>|<\/?strong>/gi, '').trim();
-        if (!questionPattern.test(cleanedSecond) && !parseChoiceLine(lines[1])) {
-          currentWordDesc = cleanedSecond;
-          startIndex = 2;
-        }
-      }
-    }
-  }
-
-  for (let i = startIndex; i < lines.length; i++) {
-    const line = lines[i];
-    
-    // Clean of markdown formatting to check if it matches a question pattern
-    const cleanedLineForMatching = line
-      .replace(/\*\*|__/g, '')
-      .replace(/<\/?b>|<\/?strong>|<\/?em>|<\/?i>/gi, '')
-      .trim();
-
-    // Check if it's a new question
-    const qMatch = cleanedLineForMatching.match(questionPattern);
-    if (qMatch) {
-      if (currentQuestion) {
-        questions.push(currentQuestion);
-      }
-      
-      const qText = qMatch[1].trim();
-      currentQuestion = {
-        id: 'q_' + Math.random().toString(36).substring(2, 11),
-        title: qText,
-        type: 'TEXT',
-        options: [],
-        required: true,
-        correctAnswer: ''
-      };
-      
-      // Check for inline choices on the cleaned line
-      const inlineMatches = [...cleanedLineForMatching.matchAll(inlineChoicePattern)];
-      if (inlineMatches.length > 1) {
-        currentQuestion.type = 'MULTIPLE_CHOICE';
-        inlineMatches.forEach(m => {
-          const optValue = m[2].trim();
-          if (optValue) {
-            const { isCorrect, cleaned } = checkAndCleanCorrectOption(optValue);
-            if (!currentQuestion!.options.includes(cleaned)) {
-              currentQuestion!.options.push(cleaned);
-            }
-            if (isCorrect) {
-              currentQuestion!.correctAnswer = cleaned;
-            }
-          }
-        });
-      }
-      continue;
-    }
-    
-    // Check if it's a choice option (A. B. C. ...)
-    const parsedChoice = parseChoiceLine(line);
-    if (parsedChoice && currentQuestion) {
-      const { optText, isCorrect } = parsedChoice;
-      
-      if (currentQuestion.type === 'TEXT') {
-        currentQuestion.type = 'MULTIPLE_CHOICE';
-      }
-      
-      if (optText) {
-        if (!currentQuestion.options.includes(optText)) {
-          currentQuestion.options.push(optText);
-        }
-        if (isCorrect) {
-          currentQuestion.correctAnswer = optText;
-        }
-      }
-      continue;
-    }
-
-    // Check for inline choices on a standalone line
-    if (currentQuestion) {
-      const inlineMatches = [...cleanedLineForMatching.matchAll(inlineChoicePattern)];
-      if (inlineMatches.length > 1) {
-        currentQuestion.type = 'MULTIPLE_CHOICE';
-        inlineMatches.forEach(m => {
-          const optValue = m[2].trim();
-          if (optValue) {
-            const { isCorrect, cleaned } = checkAndCleanCorrectOption(optValue);
-            if (!currentQuestion!.options.includes(cleaned)) {
-              currentQuestion!.options.push(cleaned);
-            }
-            if (isCorrect) {
-              currentQuestion!.correctAnswer = cleaned;
-            }
-          }
-        });
-        continue;
-      }
-    }
-
-    // Otherwise append to current question text
-    if (currentQuestion) {
-      currentQuestion.title += ' ' + cleanedLineForMatching;
-    } else {
-      if (!currentWordTitle) {
-        currentWordTitle = cleanedLineForMatching;
-      } else {
-        currentWordDesc += (currentWordDesc ? ' ' : '') + cleanedLineForMatching;
-      }
-    }
-  }
-  
-  if (currentQuestion) {
-    questions.push(currentQuestion);
-  }
-  
-  questions.forEach(q => {
-    q.title = q.title.replace(/\s+/g, ' ').trim();
+/**
+ * Compatibility export for any external caller expecting parseTextToQuestions.
+ */
+export function parseTextToQuestions(rawText: string) {
+  const doc = parseStructuredQuizText(rawText, {
+    sourceFormat: 'text',
+    extractionEngine: 'structured_docx_local',
   });
-
   return {
-    title: currentWordTitle.trim() || 'Biểu mẫu tự động mới',
-    description: currentWordDesc.trim() || 'Được tạo tự động bằng Trình thông minh nhân bản Word.',
-    questions
+    title: doc.title,
+    description: doc.description,
+    questions: doc.questions.map((q) => ({
+      id: q.id,
+      title: q.title,
+      type: q.type,
+      options: q.options.map((o) => o.text),
+      required: q.required,
+      points: q.points,
+      correctAnswer: q.correctAnswer,
+      correctAnswers: q.correctAnswers,
+    })),
   };
 }
 
-function matchCorrectAnswerToOptions(correctAnswer: string, options: string[]): string {
-  if (!correctAnswer || !options || options.length === 0) return '';
-  
-  const cleanAns = correctAnswer.trim().toLowerCase();
-  
-  // 1. Exact match or lowercased exact match
-  const exactMatch = options.find(opt => opt.trim() === correctAnswer.trim());
-  if (exactMatch) return exactMatch;
-  
-  const cleanOptions = options.map(opt => opt.trim().toLowerCase());
-  const lowerExactIndex = cleanOptions.indexOf(cleanAns);
-  if (lowerExactIndex !== -1) return options[lowerExactIndex];
-
-  // 2. Index match (e.g. correctAnswer is "A", "B", "C", "D" or "A.", "b)", etc.)
-  const singleLetterMatch = cleanAns.match(/^\s*([a-f])[\s\.:\)-]*$/i);
-  if (singleLetterMatch) {
-    const letter = singleLetterMatch[1];
-    const index = letter.charCodeAt(0) - 97; // 'a' code stands for 97
-    if (index >= 0 && index < options.length) {
-      return options[index];
-    }
-  }
-
-  // 3. Prefix stripping match: strip A., B), etc. from both correct answer and options
-  const stripPrefix = (str: string) => {
-    return str
-      .replace(/^\s*([a-f]|[0-9]+)\s*[\s\.:\)-]+\s*/i, '') // strip "A. ", "1) "
-      .replace(/^\s*[\*\+•\-]\s*/, '') // strip bullet styles
-      .trim()
-      .toLowerCase();
-  };
-
-  const cleanAnsStripped = stripPrefix(correctAnswer);
-  
-  for (let i = 0; i < options.length; i++) {
-    const optStripped = stripPrefix(options[i]);
-    if (optStripped === cleanAnsStripped && optStripped.length > 0) {
-      return options[i];
-    }
-  }
-
-  // 4. Content subset matching: if option contains correct answer or correct answer contains option
-  if (cleanAnsStripped.length >= 2) {
-    for (let i = 0; i < options.length; i++) {
-      const optStripped = stripPrefix(options[i]);
-      if (optStripped.includes(cleanAnsStripped) || cleanAnsStripped.includes(optStripped)) {
-        return options[i];
-      }
-    }
-  }
-
-  // Return original as last resort
-  return correctAnswer;
+function makeLocalId(prefix: string): string {
+  return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 }
 
-export default function WordToFormCreator({
+function buildDefaultConfig(
+  title: string,
+  description: string,
+  globalAppsScriptUrl: string
+): QuizFormCreationConfig {
+  return {
+    formTitle: title || '',
+    formDescription: description || '',
+    isQuizMode: true,
+    quizScoreMode: 'fixed',
+    fixedPointsValue: 1,
+    totalQuizPoints: 10,
+    shuffleQuestions: false,
+    shuffleOptions: false,
+    requireAllQuestions: true,
+    collectEmail: false,
+    timeLimitNote: '',
+    outputMode: 'single_with_sections',
+    useAppsScript: Boolean(globalAppsScriptUrl),
+    sheetConnectionMode: 'create_new',
+    selectedSheetId: '',
+  };
+}
+
+const STAGE_ITEMS: Array<{ id: WorkflowStage; short: string; label: string }> = [
+  { id: 1, short: '1', label: 'Tải tài liệu' },
+  { id: 2, short: '2', label: 'AI phân tích' },
+  { id: 3, short: '3', label: 'Kiểm tra câu hỏi' },
+  { id: 4, short: '4', label: 'Xác nhận đáp án' },
+  { id: 5, short: '5', label: 'Thiết lập Form' },
+  { id: 6, short: '6', label: 'Hoàn tất' },
+];
+
+export const WordToFormCreator: React.FC<WordToFormCreatorProps> = ({
   token,
   folderId,
   folderName,
   globalAppsScriptUrl,
-  onSuccess
-}: WordToFormCreatorProps) {
+  onSuccess,
+}) => {
+  const [stage, setStage] = useState<WorkflowStage>(1);
   const [sourceType, setSourceType] = useState<'upload' | 'paste'>('upload');
+  const [parserChoice, setParserChoice] = useState<ParserEngineChoice>('ai');
+  const [dragActive, setDragActive] = useState(false);
   const [inputText, setInputText] = useState('');
-  const [isParsing, setIsParsing] = useState(false);
-  const [parsedTitle, setParsedTitle] = useState('');
-  const [parsedDesc, setParsedDesc] = useState('');
-  const [questions, setQuestions] = useState<ParsedQuestion[]>([]);
-  const [hasParsed, setHasParsed] = useState(false);
-  
-  const [isCreating, setIsCreating] = useState(false);
-  const [creationStage, setCreationStage] = useState<string>('');
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [useAppsScript, setUseAppsScript] = useState(true);
-  const [linkSpreadsheet, setLinkSpreadsheet] = useState(true);
 
-  // Advanced AI and Score configurations
-  const [parserType, setParserType] = useState<'ai' | 'traditional'>('ai');
-  const [isQuizMode, setIsQuizMode] = useState(false);
-  const [quizScoreMode, setQuizScoreMode] = useState<'equal' | 'fixed' | 'manual'>('manual');
-  const [totalQuizPoints, setTotalQuizPoints] = useState<number>(10);
-  const [fixedPointsValue, setFixedPointsValue] = useState<number>(2);
-
-  // States for existing sheet scanning
-  const [existingSheets, setExistingSheets] = useState<{ id: string; name: string }[]>([]);
-  const [isLoadingSheets, setIsLoadingSheets] = useState(false);
-  const [sheetConnectionMode, setSheetConnectionMode] = useState<'create_new' | 'link_existing'>('create_new');
-  const [selectedSheetId, setSelectedSheetId] = useState<string>('');
-
-  // Scan Google sheets when hasParsed becomes true
-  React.useEffect(() => {
-    if (hasParsed && token && folderId) {
-      const loadSheets = async () => {
-        setIsLoadingSheets(true);
-        try {
-          const { sheets } = await getFolderContents(token, folderId);
-          setExistingSheets(sheets);
-          if (sheets.length === 1) {
-            setSheetConnectionMode('link_existing');
-            setSelectedSheetId(sheets[0].id);
-          } else {
-            setSheetConnectionMode('create_new');
-            setSelectedSheetId('');
-          }
-        } catch (err) {
-          console.error("Lỗi khi tải trang tính có sẵn trong thư mục:", err);
-        } finally {
-          setIsLoadingSheets(false);
-        }
-      };
-      loadSheets();
-    }
-  }, [hasParsed, token, folderId]);
-  
-  // Success states
-  const [creationResult, setCreationResult] = useState<{
-    formId: string;
-    sheetId?: string;
-    formEditUrl?: string;
-    formResponseUrl?: string;
-    sheetUrl?: string;
-    wasFallback?: boolean;
+  // Pending retry context when AI fails so user can retry or explicitly switch parser
+  const [lastSourceContext, setLastSourceContext] = useState<{
+    fileName?: string;
+    sourceFormat: ParsedQuizDocument['sourceFormat'];
+    structuredText?: string;
+    fileBase64?: string;
+    mimeType?: string;
   } | null>(null);
 
-  const fileInputRef = useRef<HTMLInputElement>(null);
-  const [dragActive, setDragActive] = useState(false);
+  // Pipeline state (Stage 2)
+  const [pipelineSteps, setPipelineSteps] = useState<PipelineStepState[]>(
+    DEFAULT_PIPELINE_STEPS.map((s) => ({ ...s }))
+  );
+  const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [analysisError, setAnalysisError] = useState<string | null>(null);
+  const [analysisLogNote, setAnalysisLogNote] = useState<string | null>(null);
 
-  // Call server-side Gemini 3.5 Flash parser API
-  const handleAiParse = async (rawText: string) => {
+  // Parsed document & form configuration (Stages 3–5)
+  const [quizDoc, setQuizDoc] = useState<ParsedQuizDocument | null>(null);
+  const [config, setConfig] = useState<QuizFormCreationConfig>(() =>
+    buildDefaultConfig('', '', globalAppsScriptUrl)
+  );
+  const [answersConfirmed, setAnswersConfirmed] = useState(false);
+
+  // Filters & view controls (Stage 3)
+  const [searchQuery, setSearchQuery] = useState('');
+  const [selectedGroupFilter, setSelectedGroupFilter] = useState<string>('all');
+  const [statusFilter, setStatusFilter] = useState<QuestionFilter>('all');
+  const [showDocWarnings, setShowDocWarnings] = useState(true);
+
+  // Opt-in AI answer suggestions (Stage 4)
+  const [isSuggestingAnswers, setIsSuggestingAnswers] = useState(false);
+  const [suggestStatusMessage, setSuggestStatusMessage] = useState<string | null>(null);
+
+  // Google Sheets list in active folder (Stage 5)
+  const [folderSheets, setFolderSheets] = useState<Array<{ id: string; name: string }>>([]);
+  const [isLoadingSheets, setIsLoadingSheets] = useState(false);
+
+  // Form creation state & idempotency guard (Stage 5–6)
+  const [isCreating, setIsCreating] = useState(false);
+  const isCreatingRef = useRef(false);
+  const [creationError, setCreationError] = useState<string | null>(null);
+  const [creationProgressText, setCreationProgressText] = useState('');
+  const [createdSummaries, setCreatedSummaries] = useState<CreatedFormSummary[]>([]);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  // Draft recovery banner
+  const [savedDraft, setSavedDraft] = useState<SavedDraftPayload | null>(null);
+  const [draftSavedAt, setDraftSavedAt] = useState<string | null>(null);
+
+  // Global notice message
+  const [globalNotice, setGlobalNotice] = useState<{
+    type: 'error' | 'warning' | 'info' | 'success';
+    text: string;
+  } | null>(null);
+
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Load saved draft indicator on mount
+  useEffect(() => {
     try {
-      const response = await fetch('/api/gemini/parse-form', {
+      const raw = window.localStorage.getItem(DRAFT_STORAGE_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as SavedDraftPayload;
+      if (parsed?.doc && Array.isArray(parsed.doc.questions) && parsed.doc.questions.length > 0) {
+        setSavedDraft(parsed);
+      }
+    } catch {
+      // Ignore corrupt draft
+    }
+  }, []);
+
+  // Auto-save working draft whenever document or config changes in stages 3–5
+  useEffect(() => {
+    if (!quizDoc || stage === 6 || stage === 1 || stage === 2) return;
+    const timer = window.setTimeout(() => {
+      try {
+        const nowIso = new Date().toISOString();
+        const payload: SavedDraftPayload = {
+          savedAt: nowIso,
+          doc: quizDoc,
+          config,
+          stage,
+        };
+        window.localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(payload));
+        setDraftSavedAt(nowIso);
+      } catch {
+        // Ignore quota errors in restricted browsers
+      }
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [quizDoc, config, stage]);
+
+  // Sync default useAppsScript when globalAppsScriptUrl becomes available
+  useEffect(() => {
+    if (globalAppsScriptUrl && !quizDoc) {
+      setConfig((prev) => ({ ...prev, useAppsScript: true }));
+    }
+  }, [globalAppsScriptUrl, quizDoc]);
+
+  // Load existing spreadsheets in folder when entering Stage 5
+  useEffect(() => {
+    if (stage !== 5 || !token || !folderId) return;
+    let cancelled = false;
+    setIsLoadingSheets(true);
+    getFolderContents(token, folderId)
+      .then(({ sheets }) => {
+        if (cancelled) return;
+        const list = (sheets || []).map((s: any) => ({ id: s.id, name: s.name }));
+        setFolderSheets(list);
+        if (list.length > 0) {
+          setConfig((prev) =>
+            prev.selectedSheetId ? prev : { ...prev, selectedSheetId: list[0].id }
+          );
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setFolderSheets([]);
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoadingSheets(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [stage, token, folderId]);
+
+  const setPipelineProgress = (activeStep: number, detail?: string, errorAtStep?: number) => {
+    setPipelineSteps(
+      DEFAULT_PIPELINE_STEPS.map((item) => {
+        if (errorAtStep !== undefined) {
+          if (item.step < errorAtStep) return { ...item, status: 'done' };
+          if (item.step === errorAtStep) return { ...item, status: 'error', detail };
+          return { ...item, status: 'pending' };
+        }
+        if (item.step < activeStep) return { ...item, status: 'done' };
+        if (item.step === activeStep) return { ...item, status: 'active', detail };
+        return { ...item, status: 'pending' };
+      })
+    );
+  };
+
+  const markAllPipelineDone = () => {
+    setPipelineSteps(DEFAULT_PIPELINE_STEPS.map((item) => ({ ...item, status: 'done' })));
+  };
+
+  const clearSavedDraft = () => {
+    try {
+      window.localStorage.removeItem(DRAFT_STORAGE_KEY);
+    } catch {
+      // Ignore
+    }
+    setSavedDraft(null);
+    setDraftSavedAt(null);
+  };
+
+  const handleRestoreDraft = () => {
+    if (!savedDraft) return;
+    setQuizDoc(validateQuizDocument(savedDraft.doc));
+    setConfig(savedDraft.config);
+    setStage(savedDraft.stage >= 3 && savedDraft.stage <= 5 ? savedDraft.stage : 3);
+    setAnswersConfirmed(false);
+    setSavedDraft(null);
+    setGlobalNotice({
+      type: 'info',
+      text: 'Đã khôi phục bản nháp đã lưu trước đó. Vui lòng rà soát lại trước khi tạo biểu mẫu.',
+    });
+  };
+
+  const commitParsedDocument = (doc: ParsedQuizDocument, note?: string) => {
+    const validated = validateQuizDocument(doc);
+    setQuizDoc(validated);
+    setConfig(
+      buildDefaultConfig(
+        validated.title || 'Bộ câu hỏi trắc nghiệm mới',
+        validated.description || '',
+        globalAppsScriptUrl
+      )
+    );
+    setAnswersConfirmed(false);
+    setSelectedGroupFilter('all');
+    setStatusFilter('all');
+    setSearchQuery('');
+    setSuggestStatusMessage(null);
+    setCreationError(null);
+    setCreatedSummaries([]);
+    setAnalysisLogNote(note || null);
+    markAllPipelineDone();
+    setStage(3);
+  };
+
+  const runDirectStructuredParser = (
+    structuredText: string,
+    fileName?: string,
+    sourceFormat: ParsedQuizDocument['sourceFormat'] = 'text',
+    note?: string
+  ) => {
+    setAnalysisError(null);
+    setPipelineProgress(3, 'Đang tách nhóm câu hỏi và phương án theo cấu trúc...');
+    const parsed = parseStructuredQuizText(structuredText, {
+      sourceFileName: fileName,
+      sourceFormat,
+      extractionEngine: 'structured_docx_local',
+    });
+    if (parsed.questions.length === 0) {
+      setPipelineProgress(
+        4,
+        'Không tìm thấy câu hỏi hợp lệ trong văn bản đã cung cấp.',
+        4
+      );
+      setAnalysisError(
+        'Không nhận diện được câu hỏi trắc nghiệm nào. Vui lòng kiểm tra định dạng (ví dụ "Câu 1: ...", "A. ...", "B. ...") hoặc chuyển sang chế độ phân tích AI.'
+      );
+      return;
+    }
+    commitParsedDocument(
+      parsed,
+      note || 'Đã đọc trực tiếp cấu trúc DOCX / văn bản (không dùng API AI).'
+    );
+  };
+
+  const runAiExtractionPipeline = async (ctx: {
+    fileName?: string;
+    sourceFormat: ParsedQuizDocument['sourceFormat'];
+    structuredText?: string;
+    fileBase64?: string;
+    mimeType?: string;
+  }) => {
+    setIsAnalyzing(true);
+    setAnalysisError(null);
+    setGlobalNotice(null);
+    setLastSourceContext(ctx);
+    setStage(2);
+
+    try {
+      setPipelineProgress(2, 'Đang gửi tài liệu đến hệ thống AI OCR tiếng Việt...');
+      const response = await fetch('/api/gemini/parse-document', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: rawText })
+        body: JSON.stringify({
+          fileName: ctx.fileName,
+          text: ctx.structuredText,
+          fileBase64: ctx.fileBase64,
+          mimeType: ctx.mimeType,
+        }),
       });
+
+      const payload = await response.json().catch(() => ({}));
       if (!response.ok) {
-        throw new Error('Không phản hồi từ máy chủ AI');
+        const msg =
+          payload?.error ||
+          `Máy chủ AI trả về lỗi (HTTP ${response.status}). Vui lòng thử lại.`;
+        setPipelineProgress(3, msg, 3);
+        setAnalysisError(msg);
+        return;
       }
-      const data = await response.json();
-      setParsedTitle(data.title || 'Biểu mẫu tự động mới');
-      setParsedDesc(data.description || 'Được bóc tách tự động bởi thông minh nhân tạo AI');
-      
-      const parsedQuestions: ParsedQuestion[] = (data.questions || []).map((q: any) => {
-        const cleanedOpts = q.options || [];
-        return {
-          id: q.id || 'q_' + Math.random().toString(36).substring(2, 11),
-          title: q.title || 'Câu hỏi thô',
-          type: q.type || 'TEXT',
-          options: cleanedOpts,
-          required: q.required !== undefined ? q.required : true,
-          points: q.points !== undefined ? Number(q.points) : 1,
-          correctAnswer: q.correctAnswer ? matchCorrectAnswerToOptions(q.correctAnswer, cleanedOpts) : ''
-        };
+
+      setPipelineProgress(5, 'Đang đối chiếu bảng đáp án theo nhóm & số thứ tự câu...');
+      let doc = buildQuizDocumentFromAiResult(payload, {
+        sourceFileName: ctx.fileName,
+        sourceFormat: ctx.sourceFormat,
+        rawSourceText: ctx.structuredText,
+        extractionEngine: 'gemini_ai',
       });
-      setQuestions(parsedQuestions);
 
-      // Auto trigger Quiz Mode if of any parsed questions contain pre-filled points/answers
-      const hasPreScore = parsedQuestions.some(q => (q.points && q.points > 1) || q.correctAnswer);
-      if (hasPreScore) {
-        setIsQuizMode(true);
-      }
-      setHasParsed(true);
-    } catch (err: any) {
-      console.warn("Lỗi phân tách bằng AI, chuyển sang giải mã Heuristic gốc:", err);
-      // fallback
-      const parsed = parseTextToQuestions(rawText);
-      setParsedTitle(parsed.title);
-      setParsedDesc(parsed.description);
-      
-      const mappedQuestions = parsed.questions.map(q => ({
-        ...q,
-        points: 1,
-        correctAnswer: q.correctAnswer ? matchCorrectAnswerToOptions(q.correctAnswer, q.options) : ''
-      }));
-      setQuestions(mappedQuestions);
-      
-      const hasPreScore = mappedQuestions.some(q => q.correctAnswer);
-      if (hasPreScore) {
-        setIsQuizMode(true);
-      }
-      setHasParsed(true);
-    }
-  };
-
-  // Convert points reactive configuration
-  const getQuestionPoints = (q: ParsedQuestion): number => {
-    if (!isQuizMode) return 0;
-    if (quizScoreMode === 'fixed') return fixedPointsValue;
-    if (quizScoreMode === 'equal') {
-      if (questions.length === 0) return 0;
-      return parseFloat((totalQuizPoints / questions.length).toFixed(1));
-    }
-    return q.points !== undefined ? q.points : 1; // manual
-  };
-
-  // File Upload Handling
-  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    await processDocxFile(file);
-  };
-
-  const processDocxFile = async (file: File) => {
-    setErrorMsg(null);
-    setIsParsing(true);
-    try {
-      const arrayBuffer = await file.arrayBuffer();
-      let result;
-      let text = '';
-      try {
-        result = await mammoth.convertToHtml({ arrayBuffer });
-        const html = result.value;
-        text = htmlToCleanLines(html);
-      } catch (e) {
-        console.warn("Lỗi convertToHtml, fallback to extractRawText:", e);
-        result = await mammoth.extractRawText({ arrayBuffer });
-        text = result.value;
-      }
-      
-      if (parserType === 'ai') {
-        await handleAiParse(text);
-      } else {
-        const parsed = parseTextToQuestions(text);
-        setParsedTitle(parsed.title);
-        setParsedDesc(parsed.description);
-        
-        const mappedQuestions = parsed.questions.map(q => ({
-          ...q,
-          points: 1,
-          correctAnswer: q.correctAnswer ? matchCorrectAnswerToOptions(q.correctAnswer, q.options) : ''
-        }));
-        setQuestions(mappedQuestions);
-        
-        const hasPreScore = mappedQuestions.some(q => q.correctAnswer);
-        if (hasPreScore) {
-          setIsQuizMode(true);
+      // Hybrid cross-check ONLY when structured source text exists and AI missed answer-key entries
+      let hybridNote: string | undefined;
+      if (ctx.structuredText && doc.answerKeyEntries.length === 0) {
+        const localCheck = parseStructuredQuizText(ctx.structuredText, {
+          sourceFileName: ctx.fileName,
+          sourceFormat: ctx.sourceFormat,
+          extractionEngine: 'structured_docx_local',
+        });
+        if (localCheck.answerKeyEntries.length > 0) {
+          doc = applyAnswerKeysAndValidate({
+            ...doc,
+            answerKeyEntries: localCheck.answerKeyEntries,
+            extractionEngine: 'hybrid_ai_verified',
+          });
+          hybridNote = `AI kết hợp đối chiếu tự động phát hiện bổ sung ${localCheck.answerKeyEntries.length} mục đáp án từ bảng gốc.`;
         }
-        setHasParsed(true);
       }
-    } catch (err) {
-      console.error(err);
-      setErrorMsg('Không thể đọc hoặc phân tách tệp tin Word. Hãy kiểm tra định dạng .docx của bạn.');
+
+      setPipelineProgress(7, 'Đang kiểm tra toàn vẹn câu hỏi, phương án và cảnh báo...');
+      if (doc.questions.length === 0) {
+        setPipelineProgress(
+          4,
+          'AI không tìm thấy câu hỏi trắc nghiệm nào trong tài liệu.',
+          4
+        );
+        setAnalysisError(
+          'AI không phát hiện được câu hỏi hợp lệ trong tài liệu này. Hãy kiểm tra lại chất lượng hình ảnh/PDF hoặc nội dung gốc.'
+        );
+        return;
+      }
+
+      commitParsedDocument(doc, hybridNote);
+    } catch (err: any) {
+      const msg =
+        err?.message || 'Lỗi kết nối khi gọi dịch vụ AI phân tích tài liệu.';
+      setPipelineProgress(2, msg, 2);
+      setAnalysisError(msg);
     } finally {
-      setIsParsing(false);
+      setIsAnalyzing(false);
     }
   };
 
-  // Drag and Drop
+  const processSelectedFile = async (file: File) => {
+    setGlobalNotice(null);
+    setAnalysisError(null);
+
+    if (file.size > MAX_UPLOAD_SIZE_BYTES) {
+      setGlobalNotice({
+        type: 'error',
+        text: `Tệp "${file.name}" vượt quá dung lượng tối đa 20MB. Vui lòng nén hoặc chia nhỏ tài liệu.`,
+      });
+      return;
+    }
+
+    const { format, mimeType } = detectDocumentFormat(file);
+
+    if (format === 'unknown') {
+      setGlobalNotice({
+        type: 'error',
+        text: `Định dạng tệp "${file.name}" chưa được hỗ trợ. Hỗ trợ: .docx, .pdf, .jpg, .jpeg, .png, .webp.`,
+      });
+      return;
+    }
+
+    if (format === 'doc') {
+      setGlobalNotice({
+        type: 'warning',
+        text: 'Tệp Word cũ (.doc) dạng nhị phân chưa thể đọc tự động trực tiếp trên trình duyệt. Vui lòng mở bằng Microsoft Word/Google Docs và lưu sang định dạng .docx hoặc PDF để đạt độ chính xác cao nhất.',
+      });
+      return;
+    }
+
+    setStage(2);
+    setIsAnalyzing(true);
+    setPipelineProgress(1, `Đã nhận diện tệp "${file.name}" (${format.toUpperCase()})`);
+
+    try {
+      if (format === 'docx') {
+        setPipelineProgress(2, 'Đang đọc cấu trúc DOCX (bảng biểu, in đậm, gạch chân, hình ảnh)...');
+        const extracted = await extractRichDocx(file);
+        const text = (extracted.structuredText || extracted.plainText || '').trim();
+        if (!text) {
+          setPipelineProgress(2, 'Tệp .docx không có nội dung văn bản đọc được.', 2);
+          setAnalysisError(
+            'Tệp .docx không chứa văn bản có thể trích xuất (có thể toàn bộ là ảnh chụp). Hãy chuyển tệp sang PDF hoặc ảnh để chạy AI OCR.'
+          );
+          setIsAnalyzing(false);
+          return;
+        }
+
+        const ctx = {
+          fileName: file.name,
+          sourceFormat: 'docx' as const,
+          structuredText: text,
+        };
+        setLastSourceContext(ctx);
+
+        if (parserChoice === 'structured_local') {
+          runDirectStructuredParser(
+            text,
+            file.name,
+            'docx',
+            `Đã đọc DOCX trực tiếp (${extracted.tableCount} bảng biểu, ${extracted.imageCount} hình ảnh ghi chú).`
+          );
+          setIsAnalyzing(false);
+          return;
+        }
+
+        await runAiExtractionPipeline(ctx);
+        return;
+      }
+
+      // PDF or Image -> Multimodal AI OCR
+      setPipelineProgress(2, `Đang mã hóa tệp ${format.toUpperCase()} để gửi tới AI OCR...`);
+      const base64 = await fileToBase64(file);
+      const ctx = {
+        fileName: file.name,
+        sourceFormat: format as 'pdf' | 'image',
+        fileBase64: base64,
+        mimeType,
+      };
+      setLastSourceContext(ctx);
+      await runAiExtractionPipeline(ctx);
+    } catch (err: any) {
+      const msg = err?.message || 'Không thể đọc tệp tài liệu đã chọn.';
+      setPipelineProgress(2, msg, 2);
+      setAnalysisError(msg);
+      setIsAnalyzing(false);
+    }
+  };
+
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      processSelectedFile(file);
+    }
+    e.target.value = '';
+  };
+
   const handleDrag = (e: React.DragEvent) => {
     e.preventDefault();
     e.stopPropagation();
@@ -579,308 +577,782 @@ export default function WordToFormCreator({
     }
   };
 
-  const handleDrop = async (e: React.DragEvent) => {
+  const handleDrop = (e: React.DragEvent) => {
     e.preventDefault();
     e.stopPropagation();
     setDragActive(false);
-    
-    if (e.dataTransfer.files && e.dataTransfer.files[0]) {
-      const file = e.dataTransfer.files[0];
-      if (file.name.endsWith('.docx')) {
-        setErrorMsg(null);
-        await processDocxFile(file);
-      } else {
-        setErrorMsg('Vui lòng kéo thả tệp .docx (Word) hợp lệ.');
-      }
+    const file = e.dataTransfer.files?.[0];
+    if (file) {
+      processSelectedFile(file);
     }
   };
 
-  // Text paste parsing
-  const handleParsePaste = async () => {
-    if (!inputText.trim()) {
-      setErrorMsg('Vui lòng dán văn bản khảo sát trước.');
+  const handleAnalyzePaste = async () => {
+    const trimmed = inputText.trim();
+    if (!trimmed) {
+      setGlobalNotice({
+        type: 'warning',
+        text: 'Vui lòng dán nội dung câu hỏi trước khi phân tích.',
+      });
       return;
     }
-    setErrorMsg(null);
-    setIsParsing(true);
-    try {
-      if (parserType === 'ai') {
-        await handleAiParse(inputText);
-      } else {
-        const parsed = parseTextToQuestions(inputText);
-        setParsedTitle(parsed.title);
-        setParsedDesc(parsed.description);
-        
-        const mappedQuestions = parsed.questions.map(q => ({
-          ...q,
-          points: 1,
-          correctAnswer: q.correctAnswer ? matchCorrectAnswerToOptions(q.correctAnswer, q.options) : ''
-        }));
-        setQuestions(mappedQuestions);
-        
-        const hasPreScore = mappedQuestions.some(q => q.correctAnswer);
-        if (hasPreScore) {
-          setIsQuizMode(true);
-        }
-        setHasParsed(true);
-      }
-    } catch (err) {
-      console.error(err);
-      setErrorMsg('Lỗi phân tích văn bản thô.');
-    } finally {
-      setIsParsing(false);
+    const ctx = {
+      fileName: 'Văn bản dán trực tiếp',
+      sourceFormat: 'text' as const,
+      structuredText: trimmed,
+    };
+    setLastSourceContext(ctx);
+
+    if (parserChoice === 'structured_local') {
+      setStage(2);
+      runDirectStructuredParser(trimmed, 'Văn bản dán trực tiếp', 'text');
+      return;
     }
+
+    await runAiExtractionPipeline(ctx);
   };
 
-  // Form Editing Utilities
-  const handleUpdateQuestionTitle = (id: string, newTitle: string) => {
-    setQuestions(prev => prev.map(q => q.id === id ? { ...q, title: newTitle } : q));
+  const handleSwitchToDirectParser = () => {
+    if (!lastSourceContext?.structuredText) return;
+    setAnalysisError(null);
+    runDirectStructuredParser(
+      lastSourceContext.structuredText,
+      lastSourceContext.fileName,
+      lastSourceContext.sourceFormat,
+      'Đã chuyển theo lựa chọn của bạn sang chế độ đọc cấu trúc trực tiếp.'
+    );
   };
 
-  const handleUpdateQuestionType = (id: string, type: ParsedQuestion['type']) => {
-    setQuestions(prev => prev.map(q => q.id === id ? { 
-      ...q, 
-      type, 
-      options: ['MULTIPLE_CHOICE', 'CHECKBOX', 'DROP_DOWN'].includes(type) && q.options.length === 0 
-        ? ['Lựa chọn 1', 'Lựa chọn 2'] 
-        : q.options 
-    } : q));
+  // Helper: update document and re-run validation rules immediately
+  const updateQuizDocument = (updater: (prev: ParsedQuizDocument) => ParsedQuizDocument) => {
+    setQuizDoc((prev) => {
+      if (!prev) return prev;
+      return validateQuizDocument(updater(prev));
+    });
+    setAnswersConfirmed(false);
   };
 
-  const handleAddOption = (qId: string) => {
-    setQuestions(prev => prev.map(q => {
-      if (q.id === qId) {
-        return {
-          ...q,
-          options: [...q.options, `Lựa chọn ${q.options.length + 1}`]
-        };
-      }
-      return q;
+  const handleUpdateQuestion = (id: string, patch: Partial<ParsedQuizQuestion>) => {
+    updateQuizDocument((prev) => ({
+      ...prev,
+      questions: prev.questions.map((q) => (q.id === id ? { ...q, ...patch } : q)),
     }));
   };
 
-  const handleEditOption = (qId: string, optIndex: number, newValue: string) => {
-    setQuestions(prev => prev.map(q => {
-      if (q.id === qId) {
-        const newOpts = [...q.options];
-        newOpts[optIndex] = newValue;
-        return { ...q, options: newOpts };
-      }
-      return q;
-    }));
-  };
-
-  const handleRemoveOption = (qId: string, optIndex: number) => {
-    setQuestions(prev => prev.map(q => {
-      if (q.id === qId) {
-        const newOpts = q.options.filter((_, idx) => idx !== optIndex);
-        return { ...q, options: newOpts };
-      }
-      return q;
-    }));
-  };
-
-  const handleToggleRequired = (id: string) => {
-    setQuestions(prev => prev.map(q => q.id === id ? { ...q, required: !q.required } : q));
-  };
-
-  const handleUpdatePoints = (id: string, points: number) => {
-    setQuestions(prev => prev.map(q => q.id === id ? { ...q, points: Math.max(0, points) } : q));
-  };
-
-  const handleUpdateCorrectAnswer = (id: string, correctAnswer: string) => {
-    setQuestions(prev => prev.map(q => q.id === id ? { ...q, correctAnswer } : q));
+  const handleMoveQuestion = (id: string, direction: 'up' | 'down') => {
+    updateQuizDocument((prev) => {
+      const idx = prev.questions.findIndex((q) => q.id === id);
+      if (idx === -1) return prev;
+      const targetIdx = direction === 'up' ? idx - 1 : idx + 1;
+      if (targetIdx < 0 || targetIdx >= prev.questions.length) return prev;
+      const next = [...prev.questions];
+      const temp = next[idx];
+      next[idx] = next[targetIdx];
+      next[targetIdx] = temp;
+      return {
+        ...prev,
+        questions: next.map((item, i) => ({ ...item, globalOrder: i + 1 })),
+      };
+    });
   };
 
   const handleDeleteQuestion = (id: string) => {
-    setQuestions(prev => prev.filter(q => q.id !== id));
+    updateQuizDocument((prev) => ({
+      ...prev,
+      questions: prev.questions.filter((q) => q.id !== id),
+    }));
   };
 
-  const handleAddBlankQuestion = () => {
-    const blank: ParsedQuestion = {
-      id: 'q_' + Math.random().toString(36).substring(2, 11),
-      title: 'Câu hỏi mới',
-      type: 'TEXT',
-      options: [],
-      required: true,
-      points: 1,
-      correctAnswer: ''
-    };
-    setQuestions([...questions, blank]);
-  };
-
-  // Submit flow (either Apps Script or pure Google REST API)
-  const handleCreateAutomationFiles = async () => {
-    if (!token) {
-      setErrorMsg('Phiên đăng nhập Google chưa sẵn sàng. Vui lòng đăng nhập lại.');
-      return;
-    }
-    if (!parsedTitle.trim()) {
-      setErrorMsg('Vui lòng nhập tiêu đề cho Biểu mẫu!');
-      return;
-    }
-
-    setErrorMsg(null);
-    setIsCreating(true);
-    setCreationStage('Khởi động thiết lập tạo tệp...');
-
-    // Compute actual quiz points allocation on the fly
-    const finalSubmissionQuestions = questions.map(q => {
-      const computedPoints = isQuizMode ? getQuestionPoints(q) : undefined;
+  const handleAddQuestion = (groupId?: string) => {
+    updateQuizDocument((prev) => {
+      const targetGroupId =
+        groupId ||
+        (selectedGroupFilter !== 'all' ? selectedGroupFilter : prev.groups[0]?.id) ||
+        makeLocalId('grp');
+      const existingInGroup = prev.questions.filter((q) => q.groupId === targetGroupId);
+      const nextQuestion: ParsedQuizQuestion = {
+        id: makeLocalId('q'),
+        groupId: targetGroupId,
+        orderInGroup: existingInGroup.length + 1,
+        globalOrder: prev.questions.length + 1,
+        sourceQuestionNumber: existingInGroup.length + 1,
+        title: '',
+        type: 'MULTIPLE_CHOICE',
+        options: [
+          { id: makeLocalId('opt'), label: 'A', text: '', confidence: 100 },
+          { id: makeLocalId('opt'), label: 'B', text: '', confidence: 100 },
+          { id: makeLocalId('opt'), label: 'C', text: '', confidence: 100 },
+          { id: makeLocalId('opt'), label: 'D', text: '', confidence: 100 },
+        ],
+        correctAnswerIndices: [],
+        correctAnswer: '',
+        correctAnswers: [],
+        points: config.fixedPointsValue || 1,
+        required: config.requireAllQuestions,
+        answerStatus: 'missing',
+        answerSource: 'none',
+        confidence: 100,
+        optionConfidence: 100,
+        answerConfidence: 0,
+        rawExtractedText: '(Thêm thủ công)',
+        warnings: [],
+        excluded: false,
+        notGraded: false,
+        markedForReview: false,
+      };
       return {
-        ...q,
-        points: computedPoints !== undefined && computedPoints > 0 ? Math.max(1, Math.round(computedPoints)) : undefined,
-        correctAnswer: isQuizMode ? q.correctAnswer : undefined
+        ...prev,
+        questions: [...prev.questions, nextQuestion],
       };
     });
+  };
 
-    let appsScriptSuccessful = false;
+  const handleAddGroup = () => {
+    updateQuizDocument((prev) => {
+      const newGroup: QuizGroup = {
+        id: makeLocalId('grp'),
+        order: prev.groups.length + 1,
+        title: `Nhóm câu hỏi ${prev.groups.length + 1}`,
+      };
+      return {
+        ...prev,
+        groups: [...prev.groups, newGroup],
+      };
+    });
+  };
 
+  const handleRenameGroup = (groupId: string, title: string) => {
+    updateQuizDocument((prev) => ({
+      ...prev,
+      groups: prev.groups.map((g) => (g.id === groupId ? { ...g, title } : g)),
+    }));
+  };
+
+  const handleApplyAiSuggestion = (questionId: string) => {
+    updateQuizDocument((prev) => ({
+      ...prev,
+      questions: prev.questions.map((q) => {
+        if (q.id !== questionId || !q.aiSuggestedAnswerLabels?.length) return q;
+        const matchedIndices = q.aiSuggestedAnswerLabels
+          .map((lbl) =>
+            q.options.findIndex(
+              (o) => o.label.toUpperCase() === lbl.trim().toUpperCase()
+            )
+          )
+          .filter((idx) => idx >= 0);
+        if (matchedIndices.length === 0) return q;
+        const finalIndices =
+          q.type === 'CHECKBOX' ? Array.from(new Set(matchedIndices)).sort((a, b) => a - b) : [matchedIndices[0]];
+        const correctTexts = finalIndices
+          .map((i) => q.options[i]?.text)
+          .filter((t): t is string => Boolean(t));
+        return {
+          ...q,
+          correctAnswerIndices: finalIndices,
+          correctAnswers: correctTexts,
+          correctAnswer: correctTexts[0] || '',
+          explanation: q.explanation || q.aiSuggestedExplanation || '',
+          answerStatus: 'verified',
+          answerSource: 'manual',
+          answerKeyLabel: finalIndices.map((i) => q.options[i]?.label || OPTION_LABELS[i]).join(', '),
+          answerConfidence: 90,
+          notGraded: false,
+          markedForReview: false,
+        };
+      }),
+    }));
+  };
+
+  const handleRequestAiSuggestions = async () => {
+    if (!quizDoc || isSuggestingAnswers) return;
+    const targets = quizDoc.questions.filter(
+      (q) =>
+        !q.excluded &&
+        !q.notGraded &&
+        (q.type === 'MULTIPLE_CHOICE' || q.type === 'CHECKBOX' || q.type === 'DROP_DOWN') &&
+        (q.answerStatus === 'missing' || q.answerStatus === 'needs_review')
+    );
+
+    if (targets.length === 0) {
+      setSuggestStatusMessage(
+        'Tất cả câu trắc nghiệm đang sử dụng đều đã có đáp án xác định.'
+      );
+      return;
+    }
+
+    setIsSuggestingAnswers(true);
+    setSuggestStatusMessage(null);
     try {
-      // 1. Check if Apps Script is configured and should be used
-      if (useAppsScript && globalAppsScriptUrl) {
-        setCreationStage('Đang khởi tạo nhanh qua Apps Script...');
-        try {
-          const res = await fetch('/api/apps-script-proxy', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({
-              url: globalAppsScriptUrl,
-              payload: {
-                action: 'create_linked_docx_form',
-                folderId: folderId,
-                title: parsedTitle,
-                description: parsedDesc,
-                questions: finalSubmissionQuestions,
-                sheetId: sheetConnectionMode === 'link_existing' ? selectedSheetId : undefined
-              }
-            })
-          });
-
-          if (!res.ok) {
-            const errBody = await res.json().catch(() => ({}));
-            throw new Error(errBody.error || `Apps Script returned error code: ${res.status}`);
-          }
-
-          const data = await res.json();
-          if (data.status === 'success') {
-            setCreationResult({
-              formId: data.formId,
-              sheetId: data.sheetId,
-              formEditUrl: `https://docs.google.com/forms/d/${data.formId}/edit`,
-              formResponseUrl: data.responderUri || `https://docs.google.com/forms/d/${data.formId}/viewform`,
-              sheetUrl: data.sheetId ? `https://docs.google.com/spreadsheets/d/${data.sheetId}/edit` : undefined,
-              wasFallback: false
-            });
-            appsScriptSuccessful = true;
-          } else {
-            throw new Error(data.error || 'Lỗi Apps Script cục bộ');
-          }
-        } catch (scriptErr: any) {
-          console.warn("Apps Script Error, auto falling back to Google REST standard flow:", scriptErr);
-          setCreationStage('Đang chuyển hướng sang phương thức dự phòng Google REST API tốt nhất...');
-          await new Promise(resolve => setTimeout(resolve, 800)); // Smooth transit wait to let user read
-        }
+      const res = await fetch('/api/gemini/suggest-answers', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          questions: targets.map((q) => ({
+            id: q.id,
+            title: q.title,
+            type: q.type,
+            options: q.options.map((o) => ({ label: o.label, text: o.text })),
+          })),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setSuggestStatusMessage(
+          data?.error || 'Không thể lấy gợi ý đáp án từ AI. Vui lòng thử lại.'
+        );
+        return;
       }
 
-      if (!appsScriptSuccessful) {
-        // 2. FALLBACK FLOW: Pure client-side Google REST APIs
-        setCreationStage('Liên kết mô-đun Google Forms API trực tiếp...');
-        const { createFormREST, addQuestionsREST, createSpreadsheetREST, moveFileToFolder, ensureFormPublished } = await import('../lib/googleApi');
-        
-        // Step A: Create Form
-        setCreationStage('Thiết lập biểu mẫu Google Form mới...');
-        const formInfo = await createFormREST(token, parsedTitle);
-        
-        // Step B: Set Questions
-        setCreationStage(`Đang đồng bộ cấu trúc ${finalSubmissionQuestions.length} câu hỏi...`);
-        await addQuestionsREST(token, formInfo.formId, finalSubmissionQuestions, parsedDesc);
+      const suggestions: Array<{
+        id: string;
+        suggestedLabels: string[];
+        explanation: string;
+      }> = Array.isArray(data?.suggestions) ? data.suggestions : [];
 
-        // Step B2: Ensure form is published for responders
-        await ensureFormPublished(token, formInfo.formId);
-        
-        // Step C: Move Form to selected Drive folder
-        setCreationStage('Di chuyển biểu mẫu vào Thư mục lưu trữ...');
-        await moveFileToFolder(token, formInfo.formId, folderId);
+      if (suggestions.length === 0) {
+        setSuggestStatusMessage('AI không trả về đề xuất nào.');
+        return;
+      }
 
-        let sheetId: string | undefined = undefined;
-        let sheetUrl: string | undefined = undefined;
+      const byId = new Map(suggestions.map((s) => [s.id, s]));
+      updateQuizDocument((prev) => ({
+        ...prev,
+        questions: prev.questions.map((q) => {
+          const sug = byId.get(q.id);
+          if (!sug) return q;
+          return {
+            ...q,
+            aiSuggestedAnswerLabels: sug.suggestedLabels,
+            aiSuggestedExplanation: sug.explanation,
+          };
+        }),
+      }));
 
-        // Step D: Extract Spreadsheet matching responses
-        if (sheetConnectionMode === 'link_existing' && selectedSheetId) {
-          setCreationStage('Đang ghép nối với Google Sheet sẵn có...');
-          sheetId = selectedSheetId;
-          sheetUrl = `https://docs.google.com/spreadsheets/d/${sheetId}/edit`;
-        } else if (linkSpreadsheet) {
-          setCreationStage('Đang tạo mới và đồng bộ Google Sheets đối sánh ứng viên...');
-          const ssTitle = parsedTitle + ' (Responses)';
-          sheetId = await createSpreadsheetREST(token, ssTitle, folderId);
-          sheetUrl = `https://docs.google.com/spreadsheets/d/${sheetId}/edit`;
-        }
+      setSuggestStatusMessage(
+        `Đã nhận ${suggestions.length} đề xuất tham khảo từ AI (hiển thị tách biệt màu tím). Đáp án chính thức chỉ thay đổi khi bạn chủ động nhấn "Áp dụng gợi ý".`
+      );
+    } catch (err: any) {
+      setSuggestStatusMessage(
+        err?.message || 'Lỗi kết nối khi yêu cầu gợi ý đáp án từ AI.'
+      );
+    } finally {
+      setIsSuggestingAnswers(false);
+    }
+  };
 
-        setCreationStage('Không gian khởi tạo liên kết hoàn thành!');
-        setCreationResult({
-          formId: formInfo.formId,
-          sheetId,
-          formEditUrl: `https://docs.google.com/forms/d/${formInfo.formId}/edit`,
-          formResponseUrl: formInfo.responderUri,
-          sheetUrl,
-          wasFallback: true
+  // Compute summary stats
+  const stats = useMemo(() => {
+    if (!quizDoc) {
+      return {
+        groupCount: 0,
+        totalQuestions: 0,
+        activeQuestions: 0,
+        totalOptions: 0,
+        verifiedCount: 0,
+        needsReviewCount: 0,
+        missingCount: 0,
+        excludedCount: 0,
+        warningCount: 0,
+        errorCount: 0,
+      };
+    }
+    const active = quizDoc.questions.filter((q) => !q.excluded);
+    const totalOptions = active.reduce((sum, q) => sum + q.options.length, 0);
+    const verifiedCount = active.filter((q) => q.answerStatus === 'verified').length;
+    const needsReviewCount = active.filter((q) => q.answerStatus === 'needs_review').length;
+    const missingCount = active.filter((q) => q.answerStatus === 'missing' && !q.notGraded).length;
+    const excludedCount = quizDoc.questions.length - active.length;
+    const warningCount = active.reduce((sum, q) => sum + q.warnings.length, 0);
+    const errorCount = active.reduce(
+      (sum, q) => sum + q.warnings.filter((w) => w.severity === 'error').length,
+      0
+    );
+
+    return {
+      groupCount: quizDoc.groups.length,
+      totalQuestions: quizDoc.questions.length,
+      activeQuestions: active.length,
+      totalOptions,
+      verifiedCount,
+      needsReviewCount,
+      missingCount,
+      excludedCount,
+      warningCount,
+      errorCount,
+    };
+  }, [quizDoc]);
+
+  // Compute per-question points based on quizScoreMode
+  const getComputedPoints = (q: ParsedQuizQuestion): number => {
+    if (!config.isQuizMode || q.notGraded || q.excluded) return 0;
+    if (config.quizScoreMode === 'fixed') return Math.max(0, config.fixedPointsValue || 0);
+    if (config.quizScoreMode === 'equal') {
+      const gradableCount =
+        quizDoc?.questions.filter((item) => !item.excluded && !item.notGraded).length || 1;
+      return Math.max(1, Math.round(config.totalQuizPoints / gradableCount));
+    }
+    return Math.max(0, q.points || 0);
+  };
+
+  const totalComputedPoints = useMemo(() => {
+    if (!quizDoc || !config.isQuizMode) return 0;
+    return quizDoc.questions
+      .filter((q) => !q.excluded && !q.notGraded)
+      .reduce((sum, q) => sum + getComputedPoints(q), 0);
+  }, [quizDoc, config.isQuizMode, config.quizScoreMode, config.fixedPointsValue, config.totalQuizPoints]);
+
+  // Filtered questions for Stage 3
+  const filteredQuestions = useMemo(() => {
+    if (!quizDoc) return [];
+    const term = searchQuery.trim().toLowerCase();
+    return quizDoc.questions.filter((q) => {
+      if (selectedGroupFilter !== 'all' && q.groupId !== selectedGroupFilter) return false;
+      if (statusFilter === 'warnings' && q.warnings.length === 0 && !q.markedForReview) return false;
+      if (statusFilter === 'needs_review' && q.answerStatus !== 'needs_review') return false;
+      if (statusFilter === 'missing' && (q.answerStatus !== 'missing' || q.notGraded)) return false;
+      if (statusFilter === 'excluded' && !q.excluded) return false;
+      if (term) {
+        const hay = `${q.title} ${q.options.map((o) => o.text).join(' ')} ${q.sourceQuestionNumber || ''}`.toLowerCase();
+        if (!hay.includes(term)) return false;
+      }
+      return true;
+    });
+  }, [quizDoc, selectedGroupFilter, statusFilter, searchQuery]);
+
+  // Build Google Form items for a set of groups/questions
+  const buildFormPayloadItems = (
+    groupsToInclude: QuizGroup[],
+    includeSectionHeaders: boolean
+  ): { items: FormQuestionRESTInput[]; questionCount: number; pointsTotal: number } => {
+    const items: FormQuestionRESTInput[] = [];
+    let questionCount = 0;
+    let pointsTotal = 0;
+
+    groupsToInclude.forEach((grp) => {
+      const grpQuestions = (quizDoc?.questions || []).filter(
+        (q) => q.groupId === grp.id && !q.excluded
+      );
+      if (grpQuestions.length === 0) return;
+
+      if (includeSectionHeaders && groupsToInclude.length > 1) {
+        items.push({
+          title: grp.title,
+          type: 'SECTION',
+          isSectionHeader: true,
+          description: grp.description || undefined,
+          required: false,
         });
       }
 
+      grpQuestions.forEach((q) => {
+        const pts = getComputedPoints(q);
+        const isChoice =
+          q.type === 'MULTIPLE_CHOICE' || q.type === 'CHECKBOX' || q.type === 'DROP_DOWN';
+        const optionTexts: string[] | undefined = isChoice
+          ? Array.from(new Set(q.options.map((o) => o.text.trim()).filter(Boolean)))
+          : undefined;
+        const correctList =
+          q.notGraded || q.answerStatus === 'missing'
+            ? []
+            : q.correctAnswers.filter((t) => Boolean(t && t.trim()));
+
+        items.push({
+          title: q.title.trim() || `Câu hỏi ${questionCount + 1}`,
+          type: q.type,
+          options: optionTexts,
+          required: q.required,
+          points: config.isQuizMode ? pts : 0,
+          correctAnswer: correctList[0] || undefined,
+          correctAnswers: correctList.length > 0 ? correctList : undefined,
+          explanation: q.explanation?.trim() || undefined,
+        });
+        questionCount += 1;
+        pointsTotal += pts;
+      });
+    });
+
+    return { items, questionCount, pointsTotal };
+  };
+
+  // Create one Google Form (either via Apps Script or Google Forms REST API)
+  const executeSingleFormCreation = async (params: {
+    formTitle: string;
+    groupTitle?: string;
+    description: string;
+    items: FormQuestionRESTInput[];
+    questionCount: number;
+    pointsTotal: number;
+    sheetIdToReuse?: string;
+  }): Promise<CreatedFormSummary> => {
+    const notes: string[] = [];
+
+    if (config.useAppsScript && globalAppsScriptUrl) {
+      const proxyRes = await fetch('/api/apps-script-proxy', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          url: globalAppsScriptUrl.trim(),
+          payload: {
+            action: 'create_linked_docx_form',
+            folderId,
+            title: params.formTitle,
+            description: params.description,
+            sheetId: params.sheetIdToReuse || undefined,
+            isQuiz: config.isQuizMode,
+            shuffleQuestions: config.shuffleQuestions,
+            collectEmail: config.collectEmail,
+            questions: params.items,
+          },
+        }),
+      });
+
+      const data = await proxyRes.json().catch(() => ({}));
+      if (!proxyRes.ok || data.status === 'error' || !data.formId) {
+        throw new Error(
+          data.error ||
+            'Apps Script không phản hồi formId hợp lệ. Vui lòng kiểm tra mã Apps Script đã cập nhật phiên bản mới nhất chưa.'
+        );
+      }
+
+      if (config.shuffleOptions) {
+        notes.push('Google Apps Script không hỗ trợ xáo trộn riêng phương án; vui lòng bật thêm trong cài đặt Google Form nếu cần.');
+      }
+
+      const verifyRes = await verifyCreatedFormREST(token, data.formId);
+      return {
+        formId: data.formId,
+        title: params.formTitle,
+        groupTitle: params.groupTitle,
+        questionCount: params.questionCount,
+        totalPoints: params.pointsTotal,
+        sheetId: data.sheetId,
+        formEditUrl: `https://docs.google.com/forms/d/${data.formId}/edit`,
+        formResponseUrl:
+          verifyRes.responderUri ||
+          data.responderUri ||
+          `https://docs.google.com/forms/d/${data.formId}/viewform`,
+        sheetUrl: data.sheetId
+          ? `https://docs.google.com/spreadsheets/d/${data.sheetId}/edit`
+          : undefined,
+        method: 'apps_script',
+        verification: verifyRes,
+        notes: notes.length > 0 ? notes : undefined,
+      };
+    }
+
+    // Google Forms REST API path
+    const { formId, responderUri } = await createFormREST(token, params.formTitle);
+    await addQuestionsREST(token, formId, params.items, params.description, {
+      isQuiz: config.isQuizMode,
+      shuffleOptions: config.shuffleOptions,
+      collectEmail: config.collectEmail,
+    });
+
+    await moveFileToFolder(token, formId, folderId);
+
+    let createdSheetId: string | undefined;
+    if (config.sheetConnectionMode === 'create_new') {
+      try {
+        createdSheetId = await createSpreadsheetREST(
+          token,
+          `${params.formTitle} (Responses)`,
+          folderId
+        );
+        notes.push(
+          'Đã tạo tệp Google Sheet trong cùng thư mục. Khi dùng REST API trực tiếp, hãy mở tab Câu trả lời trên Google Form để bấm "Liên kết với Trang tính" nếu cần đồng bộ tự động.'
+        );
+      } catch {
+        notes.push('Không thể tạo sẵn tệp Google Sheet kèm theo. Bạn vẫn có thể liên kết sau trong Google Form.');
+      }
+    } else if (config.sheetConnectionMode === 'link_existing' && config.selectedSheetId) {
+      createdSheetId = config.selectedSheetId;
+      notes.push('Google Forms REST API không tự gán liên kết đích sang Sheet sẵn có; vui lòng mở Form để xác nhận liên kết Sheet.');
+    }
+
+    if (config.shuffleQuestions) {
+      notes.push('Google Forms REST API chưa hỗ trợ bật "Xáo trộn thứ tự câu hỏi"; hãy dùng Apps Script hoặc bật thủ công trong Cài đặt Form.');
+    }
+
+    const verifyRes = await verifyCreatedFormREST(token, formId);
+    return {
+      formId,
+      title: params.formTitle,
+      groupTitle: params.groupTitle,
+      questionCount: params.questionCount,
+      totalPoints: params.pointsTotal,
+      sheetId: createdSheetId,
+      formEditUrl: `https://docs.google.com/forms/d/${formId}/edit`,
+      formResponseUrl: verifyRes.responderUri || responderUri || `https://docs.google.com/forms/d/${formId}/viewform`,
+      sheetUrl: createdSheetId
+        ? `https://docs.google.com/spreadsheets/d/${createdSheetId}/edit`
+        : undefined,
+      method: 'google_forms_rest',
+      verification: verifyRes,
+      notes: notes.length > 0 ? notes : undefined,
+    };
+  };
+
+  const handleCreateGoogleForms = async () => {
+    if (!quizDoc || isCreatingRef.current) return;
+    if (!answersConfirmed) {
+      setCreationError(
+        'Vui lòng quay lại Bước 4 và tích xác nhận danh sách đáp án trước khi tạo Google Form.'
+      );
+      return;
+    }
+
+    const activeQuestions = quizDoc.questions.filter((q) => !q.excluded);
+    if (activeQuestions.length === 0) {
+      setCreationError('Không còn câu hỏi nào đang được chọn để tạo biểu mẫu.');
+      return;
+    }
+
+    isCreatingRef.current = true;
+    setIsCreating(true);
+    setCreationError(null);
+    setGlobalNotice(null);
+
+    try {
+      const fullDescription = [
+        config.formDescription.trim(),
+        config.timeLimitNote.trim() ? `Thời gian làm bài: ${config.timeLimitNote.trim()}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      const results: CreatedFormSummary[] = [];
+
+      if (config.outputMode === 'separate_per_group' && quizDoc.groups.length > 1) {
+        const activeGroups = quizDoc.groups.filter((g) =>
+          quizDoc.questions.some((q) => q.groupId === g.id && !q.excluded)
+        );
+        for (let i = 0; i < activeGroups.length; i++) {
+          const grp = activeGroups[i];
+          setCreationProgressText(
+            `Đang tạo biểu mẫu ${i + 1}/${activeGroups.length}: ${grp.title}...`
+          );
+          const { items, questionCount, pointsTotal } = buildFormPayloadItems([grp], false);
+          const title = `${config.formTitle.trim() || 'Bài kiểm tra'} — ${grp.title}`;
+          const summary = await executeSingleFormCreation({
+            formTitle: title,
+            groupTitle: grp.title,
+            description: [grp.description || '', fullDescription].filter(Boolean).join('\n'),
+            items,
+            questionCount,
+            pointsTotal,
+            sheetIdToReuse:
+              config.sheetConnectionMode === 'link_existing' && config.selectedSheetId
+                ? config.selectedSheetId
+                : undefined,
+          });
+          results.push(summary);
+        }
+      } else {
+        setCreationProgressText('Đang tạo Google Form và đối soát câu hỏi sau khi xuất bản...');
+        const { items, questionCount, pointsTotal } = buildFormPayloadItems(
+          quizDoc.groups,
+          true
+        );
+        const summary = await executeSingleFormCreation({
+          formTitle: config.formTitle.trim() || quizDoc.title || 'Bộ câu hỏi trắc nghiệm',
+          description: fullDescription,
+          items,
+          questionCount,
+          pointsTotal,
+          sheetIdToReuse:
+            config.sheetConnectionMode === 'link_existing' && config.selectedSheetId
+              ? config.selectedSheetId
+              : undefined,
+        });
+        results.push(summary);
+      }
+
+      setCreatedSummaries(results);
+      clearSavedDraft();
+      setStage(6);
+      onSuccess();
     } catch (err: any) {
-      console.error(err);
-      setErrorMsg(`Gặp lỗi khi tạo tự động: ${err.message || err}. Vui lòng thử lại hoặc kiểm tra quyền tài khoản.`);
+      setCreationError(
+        err?.message || 'Đã xảy ra lỗi khi tạo Google Form. Vui lòng kiểm tra kết nối hoặc quyền truy cập.'
+      );
     } finally {
+      isCreatingRef.current = false;
       setIsCreating(false);
+      setCreationProgressText('');
     }
   };
 
-  const handleReset = () => {
-    setQuestions([]);
-    setParsedTitle('');
-    setParsedDesc('');
-    setHasParsed(false);
-    setInputText('');
-    setCreationResult(null);
-    setErrorMsg(null);
+  const handleCopy = async (key: string, text: string) => {
+    const ok = await copyTextSafely(text);
+    if (ok) {
+      setCopiedKey(key);
+      window.setTimeout(() => setCopiedKey(null), 1800);
+    }
   };
 
+  const handleResetAll = () => {
+    setStage(1);
+    setQuizDoc(null);
+    setInputText('');
+    setLastSourceContext(null);
+    setAnalysisError(null);
+    setAnalysisLogNote(null);
+    setCreationError(null);
+    setCreatedSummaries([]);
+    setAnswersConfirmed(false);
+    setGlobalNotice(null);
+    setSuggestStatusMessage(null);
+    setPipelineSteps(DEFAULT_PIPELINE_STEPS.map((s) => ({ ...s })));
+  };
+
+  const canNavigateToStage = (target: WorkflowStage): boolean => {
+    if (target === 1) return !isAnalyzing && !isCreating;
+    if (target === 2) return false;
+    if (target === 3 || target === 4) return Boolean(quizDoc) && !isCreating;
+    if (target === 5) return Boolean(quizDoc) && answersConfirmed && !isCreating;
+    if (target === 6) return createdSummaries.length > 0;
+    return false;
+  };
+
+  const renderStageStepper = () => (
+    <div className="bg-white rounded-2xl border border-slate-200 p-3 sm:p-4 shadow-[var(--shadow-card)] overflow-x-auto">
+      <div className="flex items-center justify-between gap-2 min-w-[600px]">
+        {STAGE_ITEMS.map((item, idx) => {
+          const isCurrent = stage === item.id;
+          const isDone =
+            stage > item.id || (item.id === 6 && createdSummaries.length > 0);
+          const clickable = canNavigateToStage(item.id);
+          return (
+            <React.Fragment key={item.id}>
+              <button
+                type="button"
+                disabled={!clickable}
+                onClick={() => clickable && setStage(item.id)}
+                className={`flex items-center gap-2 px-2.5 py-2 rounded-xl text-left transition-colors shrink-0 ${
+                  isCurrent
+                    ? 'bg-[#0F766E] text-white'
+                    : isDone
+                    ? 'bg-[#F0FDFA] text-[#0F766E] border border-[#CCFBF1] hover:bg-[#CCFBF1]/60'
+                    : 'bg-slate-50 text-slate-400 border border-slate-200/80'
+                } ${clickable ? 'cursor-pointer' : 'cursor-default'}`}
+              >
+                <span
+                  className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold shrink-0 ${
+                    isCurrent
+                      ? 'bg-white/20 text-white'
+                      : isDone
+                      ? 'bg-[#0F766E] text-white'
+                      : 'bg-slate-200 text-slate-500'
+                  }`}
+                >
+                  {isDone && !isCurrent ? <Check className="h-3.5 w-3.5" /> : item.short}
+                </span>
+                <span className="text-xs font-semibold whitespace-nowrap">{item.label}</span>
+              </button>
+              {idx < STAGE_ITEMS.length - 1 && (
+                <div
+                  className={`h-px flex-1 min-w-[12px] ${
+                    stage > item.id ? 'bg-[#0F766E]' : 'bg-slate-200'
+                  }`}
+                />
+              )}
+            </React.Fragment>
+          );
+        })}
+      </div>
+    </div>
+  );
+
   return (
-    <div className="space-y-6 text-left">
-      <div className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 shadow-[var(--shadow-card)]">
-        <div className="flex items-start gap-3.5">
-          <div className="p-2.5 bg-[#F0FDFA] text-[#0F766E] border border-[#CCFBF1] rounded-xl shrink-0">
-            <FileText className="h-5 w-5" />
+    <div className="max-w-6xl mx-auto space-y-5 sm:space-y-6 pb-12">
+      {/* Header Banner */}
+      <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-6 shadow-[var(--shadow-card)] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="flex items-start gap-3.5 min-w-0">
+          <div className="p-3 bg-[#101B2D] text-[#14B8A6] rounded-2xl shrink-0">
+            <Sparkles className="h-6 w-6" />
           </div>
           <div className="min-w-0">
-            <h2 className="font-display font-bold text-lg sm:text-xl text-[#172B3A]">
-              Tạo Google Form &amp; Sheets tự động từ Word
+            <h2 className="font-display text-lg sm:text-xl font-bold text-[#172B3A]">
+              Chuyển đổi Tài liệu sang Google Form Trắc nghiệm (AI OCR)
             </h2>
-            <p className="text-[#64748B] text-xs sm:text-sm max-w-3xl mt-1 leading-relaxed">
-              Tải lên tệp Word (.docx) hoặc dán văn bản câu hỏi để hệ thống AI bóc tách cấu trúc, tự động tạo Google Form và bảng tính Google Sheets liên kết ngay trong thư mục{' '}
-              <span className="font-semibold text-[#0F766E] bg-[#F0FDFA] px-2 py-0.5 rounded-md border border-[#CCFBF1]">
-                {folderName}
-              </span>
-              .
+            <p className="text-xs sm:text-sm text-[#64748B] mt-0.5 leading-relaxed">
+              Hỗ trợ DOCX, PDF, ảnh chụp đề thi (JPG/PNG/WEBP) và văn bản dán trực tiếp • Lưu vào thư mục:{' '}
+              <strong className="text-[#0F766E]">{folderName}</strong>
             </p>
           </div>
         </div>
+
+        {(quizDoc || stage > 1) && (
+          <button
+            type="button"
+            onClick={handleResetAll}
+            disabled={isAnalyzing || isCreating}
+            className="min-h-[38px] px-3.5 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center justify-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-50"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            <span>Tạo mới từ tài liệu khác</span>
+          </button>
+        )}
       </div>
 
-      {errorMsg && (
-        <div className="bg-red-50 border border-red-200 rounded-2xl p-4 flex items-start justify-between gap-3 text-xs sm:text-sm text-red-700">
+      {/* 6-Stage Stepper */}
+      {renderStageStepper()}
+
+      {/* Draft auto-recovery notice on Stage 1 */}
+      {stage === 1 && savedDraft && (
+        <div className="bg-indigo-50 border border-indigo-200 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-3 min-w-0">
+            <ClipboardCheck className="h-5 w-5 text-indigo-600 shrink-0 mt-0.5" />
+            <div className="text-xs sm:text-sm min-w-0">
+              <p className="font-bold text-indigo-950">
+                Phát hiện bản nháp chưa hoàn tất ({savedDraft.doc.questions.length} câu hỏi)
+              </p>
+              <p className="text-indigo-800 mt-0.5 truncate">
+                {savedDraft.doc.title || savedDraft.doc.sourceFileName || 'Tài liệu trước đó'} • Lưu lúc{' '}
+                {new Date(savedDraft.savedAt).toLocaleString('vi-VN')}
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={clearSavedDraft}
+              className="min-h-[36px] px-3 py-1.5 rounded-xl border border-indigo-200 bg-white text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
+            >
+              Bỏ qua
+            </button>
+            <button
+              type="button"
+              onClick={handleRestoreDraft}
+              className="min-h-[36px] px-3.5 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-xs font-semibold text-white cursor-pointer"
+            >
+              Khôi phục bản nháp
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Global inline notice */}
+      {globalNotice && (
+        <div
+          className={`rounded-2xl p-4 border flex items-start justify-between gap-3 text-xs sm:text-sm ${
+            globalNotice.type === 'error'
+              ? 'bg-red-50 border-red-200 text-red-800'
+              : globalNotice.type === 'warning'
+              ? 'bg-amber-50 border-amber-200 text-amber-900'
+              : globalNotice.type === 'success'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+              : 'bg-blue-50 border-blue-200 text-blue-900'
+          }`}
+        >
           <div className="flex items-start gap-2.5">
-            <AlertCircle className="h-4.5 w-4.5 text-red-600 shrink-0 mt-0.5" />
-            <span className="font-medium leading-relaxed">{errorMsg}</span>
+            <AlertCircle className="h-4.5 w-4.5 shrink-0 mt-0.5" />
+            <p className="leading-relaxed font-medium">{globalNotice.text}</p>
           </div>
           <button
             type="button"
-            onClick={() => setErrorMsg(null)}
-            className="text-red-600 hover:text-red-800 font-semibold shrink-0 cursor-pointer"
+            onClick={() => setGlobalNotice(null)}
+            className="text-xs font-bold underline shrink-0 cursor-pointer"
           >
             Đóng
           </button>
@@ -888,13 +1360,14 @@ export default function WordToFormCreator({
       )}
 
       <AnimatePresence mode="wait">
-        {!hasParsed ? (
-          /* SECTION 1: UPLOAD & PASTE SOURCE */
+        {/* ======================== STAGE 1: UPLOAD ======================== */}
+        {stage === 1 && (
           <motion.div
-            key="source-input"
+            key="stage-1"
             initial={{ opacity: 0, y: 8 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -8 }}
+            transition={{ duration: 0.2 }}
             className="bg-white rounded-2xl border border-slate-200 shadow-[var(--shadow-card)] overflow-hidden"
           >
             <div className="border-b border-slate-200 flex p-2 bg-[#F8FAFC] gap-1.5">
@@ -908,7 +1381,7 @@ export default function WordToFormCreator({
                 }`}
               >
                 <UploadCloud className="h-4 w-4 shrink-0" />
-                <span>Tải lên File Word (.docx)</span>
+                <span>Tải tệp (.docx / .pdf / ảnh)</span>
               </button>
               <button
                 type="button"
@@ -920,65 +1393,67 @@ export default function WordToFormCreator({
                 }`}
               >
                 <FileText className="h-4 w-4 shrink-0" />
-                <span>Dán văn bản thô</span>
+                <span>Dán văn bản trực tiếp</span>
               </button>
             </div>
 
             <div className="p-4 sm:p-6 md:p-8 space-y-6">
-              {/* Parser Selector */}
-              <div className="bg-[#F8FAFC] border border-slate-200 p-4 rounded-2xl text-left">
+              {/* Engine Selector */}
+              <div className="bg-[#F8FAFC] border border-slate-200 p-4 rounded-2xl">
                 <span className="text-xs font-bold text-[#172B3A] block mb-3">
-                  Chọn phương thức bóc tách câu hỏi
+                  Chọn cơ chế bóc tách & nhận diện
                 </span>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <button
                     type="button"
-                    onClick={() => setParserType('ai')}
+                    onClick={() => setParserChoice('ai')}
                     className={`p-3.5 sm:p-4 rounded-xl border text-left transition-colors flex items-start gap-3 cursor-pointer ${
-                      parserType === 'ai'
-                        ? 'bg-[#F0FDFA] border-[#0F766E] text-[#172B3A] ring-1 ring-[#0F766E]'
-                        : 'bg-white border-slate-200 text-[#64748B] hover:border-slate-300'
+                      parserChoice === 'ai'
+                        ? 'bg-[#F0FDFA] border-[#0F766E] ring-1 ring-[#0F766E]'
+                        : 'bg-white border-slate-200 hover:border-slate-300'
                     }`}
                   >
                     <div
                       className={`p-2 rounded-lg shrink-0 ${
-                        parserType === 'ai' ? 'bg-[#0F766E] text-white' : 'bg-slate-100 text-[#64748B]'
+                        parserChoice === 'ai' ? 'bg-[#0F766E] text-white' : 'bg-slate-100 text-[#64748B]'
                       }`}
                     >
                       <Sparkles className="h-4 w-4" />
                     </div>
                     <div>
                       <span className="font-semibold text-xs sm:text-sm text-[#172B3A] block">
-                        Phân tích bằng AI (Khuyên dùng)
+                        AI Đa phương thức + Đối soát cấu trúc (Khuyên dùng)
                       </span>
                       <span className="text-xs text-[#64748B] leading-relaxed block mt-0.5">
-                        Tự động nhận diện dạng câu hỏi, lựa chọn và đáp án chuẩn xác
+                        Đọc hiểu ngữ cảnh, OCR PDF/ảnh scan, tách nhóm câu hỏi và đối chiếu bảng đáp án theo số thứ tự.
                       </span>
                     </div>
                   </button>
 
                   <button
                     type="button"
-                    onClick={() => setParserType('traditional')}
+                    onClick={() => setParserChoice('structured_local')}
                     className={`p-3.5 sm:p-4 rounded-xl border text-left transition-colors flex items-start gap-3 cursor-pointer ${
-                      parserType === 'traditional'
-                        ? 'bg-[#F0FDFA] border-[#0F766E] text-[#172B3A] ring-1 ring-[#0F766E]'
-                        : 'bg-white border-slate-200 text-[#64748B] hover:border-slate-300'
+                      parserChoice === 'structured_local'
+                        ? 'bg-[#F0FDFA] border-[#0F766E] ring-1 ring-[#0F766E]'
+                        : 'bg-white border-slate-200 hover:border-slate-300'
                     }`}
                   >
                     <div
                       className={`p-2 rounded-lg shrink-0 ${
-                        parserType === 'traditional' ? 'bg-[#0F766E] text-white' : 'bg-slate-100 text-[#64748B]'
+                        parserChoice === 'structured_local'
+                          ? 'bg-[#0F766E] text-white'
+                          : 'bg-slate-100 text-[#64748B]'
                       }`}
                     >
                       <Settings className="h-4 w-4" />
                     </div>
                     <div>
                       <span className="font-semibold text-xs sm:text-sm text-[#172B3A] block">
-                        Giải mã Heuristics truyền thống
+                        Đọc cấu trúc DOCX / Văn bản trực tiếp
                       </span>
                       <span className="text-xs text-[#64748B] leading-relaxed block mt-0.5">
-                        Bóc tách trực tiếp dựa trên ký hiệu đánh số Câu, A/B/C/D đầu dòng
+                        Phân tích trực tiếp trên trình duyệt (chỉ áp dụng cho .docx và văn bản dán), không gửi lên API AI.
                       </span>
                     </div>
                   </button>
@@ -1010,830 +1485,1256 @@ export default function WordToFormCreator({
                     type="file"
                     ref={fileInputRef}
                     onChange={handleFileChange}
-                    accept=".docx"
+                    accept=".docx,.doc,.pdf,.jpg,.jpeg,.png,.webp"
                     className="hidden"
                   />
-
-                  {isParsing ? (
-                    <div className="space-y-3">
-                      <RefreshCw className="h-10 w-10 text-[#0F766E] animate-spin mx-auto" />
-                      <p className="font-semibold text-[#172B3A] text-sm">
-                        Đang giải nén và phân tách tệp .docx...
-                      </p>
-                      <p className="text-[#64748B] text-xs">Vui lòng chờ trong giây lát</p>
-                    </div>
-                  ) : (
-                    <div className="space-y-3">
-                      <div className="p-3.5 bg-[#F0FDFA] rounded-2xl text-[#0F766E] w-fit mx-auto border border-[#CCFBF1]">
-                        <UploadCloud className="h-8 w-8" />
-                      </div>
-                      <div>
-                        <p className="font-semibold text-[#172B3A] text-sm">
-                          Kéo và thả tệp Word (.docx) vào đây
-                        </p>
-                        <p className="text-[#64748B] text-xs mt-1">
-                          Hoặc nhấn để chọn tệp từ máy tính / điện thoại của bạn
-                        </p>
-                      </div>
-                      <span className="inline-flex py-1 px-3 rounded-lg text-xs font-medium bg-[#F0FDFA] text-[#0F766E] border border-[#CCFBF1]">
-                        Hỗ trợ định dạng Microsoft Word .docx
-                      </span>
-                    </div>
-                  )}
+                  <div className="p-3.5 bg-[#F0FDFA] rounded-2xl text-[#0F766E] w-fit mx-auto border border-[#CCFBF1] mb-3">
+                    <UploadCloud className="h-8 w-8" />
+                  </div>
+                  <p className="font-semibold text-[#172B3A] text-sm sm:text-base">
+                    Kéo thả hoặc nhấn để chọn tài liệu câu hỏi
+                  </p>
+                  <p className="text-[#64748B] text-xs mt-1 max-w-md leading-relaxed">
+                    Hỗ trợ bảo toàn dấu tiếng Việt, thuật ngữ y tế, bảng biểu đáp án và đánh dấu in đậm / gạch chân. Dung lượng tối đa 20MB.
+                  </p>
+                  <div className="flex flex-wrap items-center justify-center gap-2 mt-4">
+                    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-blue-50 text-blue-700 border border-blue-200">
+                      <FileText className="h-3 w-3" /> .DOCX
+                    </span>
+                    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-red-50 text-red-700 border border-red-200">
+                      <FileText className="h-3 w-3" /> .PDF (chữ / scan)
+                    </span>
+                    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                      <FileImage className="h-3 w-3" /> .JPG / .PNG / .WEBP
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-[#64748B] mt-3">
+                    Lưu ý: Tệp Word nhị phân cũ <strong>.doc</strong> cần lưu sang <strong>.docx</strong> hoặc <strong>.pdf</strong> trước khi tải lên.
+                  </p>
                 </div>
               ) : (
                 <div className="space-y-4">
                   <label className="text-xs font-semibold text-[#172B3A] block">
-                    Nhập hoặc dán nội dung câu hỏi theo cấu trúc:
+                    Dán toàn bộ nội dung bộ câu hỏi (có thể kèm nhiều phần và bảng đáp án ở cuối):
                   </label>
                   <textarea
                     value={inputText}
                     onChange={(e) => setInputText(e.target.value)}
-                    placeholder={`Ví dụ cấu trúc:\nTiêu đề: Khảo sát đánh giá quy trình điều dưỡng\nMô tả: Dành cho nhân viên khoa lâm sàng\n\nCâu 1: Vị trí công tác hiện tại của bạn?\nA. Điều dưỡng viên\nB. Bác sĩ điều trị\nC. Kỹ thuật viên\n\nCâu 2: Đề xuất cải tiến quy trình...`}
-                    rows={10}
-                    className="w-full p-4 border border-slate-200 rounded-xl font-mono text-xs sm:text-sm text-[#172B3A] focus:outline-none focus:border-[#0F766E] bg-[#F8FAFC] focus:bg-white transition-colors resize-y"
+                    rows={11}
+                    placeholder={`Ví dụ:\nLƯỢNG GIÁ ĐẦU VÀO\nCâu 1: ...?\nA. ...\nB. ...\nC. ...\nD. ...\n\nĐÁP ÁN\n1A – 2A – 3D – 4D ...`}
+                    className="w-full p-4 border border-slate-200 rounded-xl font-mono text-xs sm:text-sm text-[#172B3A] bg-[#F8FAFC] focus:bg-white focus:border-[#0F766E] focus:outline-none resize-y"
                   />
                   <div className="flex justify-end">
                     <button
                       type="button"
-                      onClick={handleParsePaste}
-                      disabled={isParsing}
-                      className="min-h-[44px] w-full sm:w-auto px-6 py-2.5 bg-[#0F766E] hover:bg-[#0D5E58] text-white rounded-xl text-xs sm:text-sm font-semibold shadow-sm transition-colors flex items-center justify-center gap-2 disabled:bg-slate-300 cursor-pointer"
+                      onClick={handleAnalyzePaste}
+                      disabled={isAnalyzing || !inputText.trim()}
+                      className="min-h-[44px] w-full sm:w-auto px-6 py-2.5 rounded-xl bg-[#0F766E] hover:bg-[#0D5E58] text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 disabled:bg-slate-300 cursor-pointer"
                     >
-                      {isParsing ? (
-                        <>
-                          <Loader2 className="h-4 w-4 animate-spin" />
-                          <span>Đang phân tích...</span>
-                        </>
-                      ) : (
-                        <>
-                          <Sparkles className="h-4 w-4" />
-                          <span>Phân tách câu hỏi</span>
-                        </>
-                      )}
+                      <Sparkles className="h-4 w-4" />
+                      <span>Phân tích nội dung</span>
                     </button>
                   </div>
                 </div>
               )}
             </div>
           </motion.div>
-        ) : !creationResult ? (
-          /* SECTION 2: INTERACTIVE PARSED QUESTION EDITOR */
+        )}
+
+        {/* ======================== STAGE 2: ANALYZING PIPELINE ======================== */}
+        {stage === 2 && (
           <motion.div
-            key="parsed-editor"
-            initial={{ opacity: 0, scale: 0.99 }}
-            animate={{ opacity: 1, scale: 1 }}
-            exit={{ opacity: 0, scale: 0.99 }}
-            className="space-y-6"
+            key="stage-2"
+            initial={{ opacity: 0, y: 8 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -8 }}
+            className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-8 shadow-[var(--shadow-card)] space-y-6"
           >
-            {/* Header controls metadata */}
-            <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-6 shadow-[var(--shadow-card)] space-y-4">
-              <div className="flex flex-wrap justify-between items-center gap-2 pb-3 border-b border-slate-100">
-                <span className="text-xs font-bold text-[#172B3A]">Thông tin chung của Biểu mẫu</span>
-                <button
-                  type="button"
-                  onClick={handleReset}
-                  className="min-h-[36px] text-xs font-semibold text-red-600 hover:bg-red-50 px-3 py-1.5 rounded-lg transition-colors cursor-pointer"
-                >
-                  Chọn lại nguồn khác
-                </button>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div className="space-y-1.5">
-                  <label className="text-xs font-semibold text-[#64748B] block">
-                    Tiêu đề Biểu mẫu (Forms)
-                  </label>
-                  <input
-                    type="text"
-                    value={parsedTitle}
-                    onChange={(e) => setParsedTitle(e.target.value)}
-                    placeholder="Nhập tiêu đề biểu mẫu"
-                    className="w-full min-h-[42px] px-3.5 py-2 border border-slate-200 rounded-xl text-xs sm:text-sm font-semibold text-[#172B3A] bg-[#F8FAFC] focus:bg-white focus:outline-none focus:border-[#0F766E]"
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <label className="text-xs font-semibold text-[#64748B] block">Mô tả chi tiết</label>
-                  <input
-                    type="text"
-                    value={parsedDesc}
-                    onChange={(e) => setParsedDesc(e.target.value)}
-                    placeholder="Nhập mô tả biểu mẫu ngắn"
-                    className="w-full min-h-[42px] px-3.5 py-2 border border-slate-200 rounded-xl text-xs sm:text-sm font-medium text-[#172B3A] bg-[#F8FAFC] focus:bg-white focus:outline-none focus:border-[#0F766E]"
-                  />
-                </div>
-              </div>
-            </div>
-
-            {/* Quiz scoring configuration card */}
-            <div className="bg-[#F0FDFA] border border-[#CCFBF1] rounded-2xl p-4 sm:p-6 shadow-[var(--shadow-card)] space-y-4">
-              <div className="flex items-center justify-between gap-3">
-                <div className="flex items-center gap-3">
-                  <div className="p-2 bg-[#0F766E] text-white rounded-xl shrink-0">
-                    <CheckCircle2 className="h-4.5 w-4.5" />
-                  </div>
-                  <div>
-                    <h3 className="font-display font-bold text-sm text-[#172B3A]">
-                      Chế độ Bài kiểm tra / Tính điểm (Quiz Mode)
-                    </h3>
-                    <p className="text-xs text-[#64748B] mt-0.5">
-                      Bật chế độ tự động chấm điểm và gán đáp án đúng cho từng câu hỏi.
-                    </p>
-                  </div>
-                </div>
-                <label className="relative inline-flex items-center cursor-pointer select-none shrink-0">
-                  <input
-                    type="checkbox"
-                    checked={isQuizMode}
-                    onChange={(e) => setIsQuizMode(e.target.checked)}
-                    className="sr-only peer"
-                  />
-                  <div className="w-11 h-6 bg-slate-300 rounded-full peer peer-focus:ring-2 peer-focus:ring-[#14B8A6]/30 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-0.5 after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-[#0F766E]" />
-                </label>
-              </div>
-
-              {isQuizMode && (
-                <motion.div
-                  initial={{ opacity: 0, height: 0 }}
-                  animate={{ opacity: 1, height: 'auto' }}
-                  className="pt-3 border-t border-[#CCFBF1] grid grid-cols-1 md:grid-cols-2 gap-4 text-xs"
-                >
-                  <div className="space-y-1.5 text-left">
-                    <label className="text-xs font-semibold text-[#172B3A] block">
-                      Cách phân bổ điểm số:
-                    </label>
-                    <div className="grid grid-cols-3 gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setQuizScoreMode('manual')}
-                        className={`min-h-[38px] py-2 px-2.5 rounded-xl border font-semibold text-center transition-colors cursor-pointer ${
-                          quizScoreMode === 'manual'
-                            ? 'bg-[#0F766E] text-white border-[#0F766E]'
-                            : 'bg-white border-slate-200 text-[#64748B] hover:text-[#172B3A]'
-                        }`}
-                      >
-                        Thủ công
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setQuizScoreMode('fixed')}
-                        className={`min-h-[38px] py-2 px-2.5 rounded-xl border font-semibold text-center transition-colors cursor-pointer ${
-                          quizScoreMode === 'fixed'
-                            ? 'bg-[#0F766E] text-white border-[#0F766E]'
-                            : 'bg-white border-slate-200 text-[#64748B] hover:text-[#172B3A]'
-                        }`}
-                      >
-                        Đồng đều
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setQuizScoreMode('equal')}
-                        className={`min-h-[38px] py-2 px-2.5 rounded-xl border font-semibold text-center transition-colors cursor-pointer ${
-                          quizScoreMode === 'equal'
-                            ? 'bg-[#0F766E] text-white border-[#0F766E]'
-                            : 'bg-white border-slate-200 text-[#64748B] hover:text-[#172B3A]'
-                        }`}
-                      >
-                        Chia đều
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="flex items-end">
-                    {quizScoreMode === 'fixed' && (
-                      <div className="space-y-1.5 w-full text-left">
-                        <label className="text-xs font-semibold text-[#172B3A] block">
-                          Số điểm cố định mỗi câu:
-                        </label>
-                        <div className="flex items-center gap-2.5">
-                          <input
-                            type="number"
-                            min="1"
-                            value={fixedPointsValue}
-                            onChange={(e) => setFixedPointsValue(Math.max(1, Number(e.target.value)))}
-                            className="w-24 min-h-[38px] px-3 py-1.5 border border-slate-200 rounded-xl font-bold font-mono tabular-nums text-xs text-[#172B3A] bg-white"
-                          />
-                          <span className="text-[#64748B] font-medium tabular-nums">
-                            điểm/câu (Tổng: {fixedPointsValue * questions.length}đ)
-                          </span>
-                        </div>
-                      </div>
-                    )}
-
-                    {quizScoreMode === 'equal' && (
-                      <div className="space-y-1.5 w-full text-left">
-                        <label className="text-xs font-semibold text-[#172B3A] block">
-                          Tổng thang điểm mục tiêu:
-                        </label>
-                        <div className="flex items-center gap-2.5">
-                          <input
-                            type="number"
-                            min="1"
-                            value={totalQuizPoints}
-                            onChange={(e) => setTotalQuizPoints(Math.max(1, Number(e.target.value)))}
-                            className="w-24 min-h-[38px] px-3 py-1.5 border border-slate-200 rounded-xl font-bold font-mono tabular-nums text-xs text-[#172B3A] bg-white"
-                          />
-                          <span className="text-[#64748B] font-medium tabular-nums">
-                            điểm (TB: {parseFloat((totalQuizPoints / (questions.length || 1)).toFixed(1))}đ/câu)
-                          </span>
-                        </div>
-                      </div>
-                    )}
-
-                    {quizScoreMode === 'manual' && (
-                      <div className="p-3 bg-white rounded-xl border border-[#CCFBF1] flex items-center gap-2 w-full text-left">
-                        <Sparkles className="h-4 w-4 text-[#0F766E] shrink-0" />
-                        <span className="text-xs text-[#172B3A] font-medium leading-snug">
-                          Bạn có thể chỉnh điểm riêng cho từng câu hỏi ở danh sách bên dưới.
-                        </span>
-                      </div>
-                    )}
-                  </div>
-                </motion.div>
-              )}
-            </div>
-
-            {/* List of Questions */}
-            <div className="space-y-4">
-              <div className="flex flex-wrap justify-between items-center gap-3 px-1">
-                <div className="flex items-center gap-2">
-                  <h3 className="font-display font-bold text-base text-[#172B3A]">
-                    Danh sách câu hỏi đã bóc tách
-                  </h3>
-                  <span className="bg-[#F0FDFA] text-[#0F766E] border border-[#CCFBF1] px-2.5 py-0.5 rounded-lg text-xs font-semibold tabular-nums">
-                    {questions.length} câu
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={handleAddBlankQuestion}
-                  className="min-h-[40px] px-3.5 py-2 border border-dashed border-[#0F766E] bg-[#F0FDFA]/60 hover:bg-[#F0FDFA] text-[#0F766E] rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
-                >
-                  <Plus className="h-4 w-4" />
-                  <span>Thêm câu hỏi mới</span>
-                </button>
-              </div>
-
-              {questions.length === 0 ? (
-                <div className="bg-white border border-dashed border-slate-300 p-10 rounded-2xl text-center space-y-2">
-                  <AlertCircle className="h-8 w-8 text-slate-400 mx-auto" />
-                  <p className="font-semibold text-[#172B3A] text-sm">Chưa có câu hỏi nào trong danh sách</p>
-                  <p className="text-[#64748B] text-xs">
-                    Hãy bấm "Thêm câu hỏi mới" hoặc quay lại tải tệp Word khác.
-                  </p>
+            <div className="flex items-start gap-3">
+              {analysisError ? (
+                <div className="p-2.5 rounded-xl bg-red-50 text-red-600 border border-red-200 shrink-0">
+                  <AlertTriangle className="h-5 w-5" />
                 </div>
               ) : (
-                questions.map((q, qIdx) => (
-                  <div
-                    key={q.id}
-                    className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 shadow-[var(--shadow-card)] hover:border-[#14B8A6] transition-colors text-left"
-                  >
-                    <div className="flex flex-col lg:flex-row gap-4 items-start justify-between">
-                      {/* Left: Title & Options */}
-                      <div className="flex-1 w-full space-y-3.5 min-w-0">
-                        <div className="flex items-start gap-3">
-                          <span className="font-mono tabular-nums font-bold text-xs text-[#0F766E] bg-[#F0FDFA] px-2.5 py-1.5 rounded-lg border border-[#CCFBF1] shrink-0">
-                            {qIdx + 1}
-                          </span>
-                          <input
-                            type="text"
-                            value={q.title}
-                            onChange={(e) => handleUpdateQuestionTitle(q.id, e.target.value)}
-                            className="w-full font-semibold text-xs sm:text-sm text-[#172B3A] focus:outline-none border-b border-transparent focus:border-[#0F766E] py-1"
-                            placeholder="Nhập nội dung câu hỏi..."
-                          />
-                        </div>
-
-                        {['MULTIPLE_CHOICE', 'CHECKBOX', 'DROP_DOWN'].includes(q.type) && (
-                          <div className="pl-0 sm:pl-10 space-y-2">
-                            <span className="text-xs font-semibold text-[#64748B] block">
-                              Các lựa chọn đáp án:
-                            </span>
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                              {q.options.map((opt, oIdx) => (
-                                <div
-                                  key={oIdx}
-                                  className="flex items-center gap-2 border border-slate-200 rounded-xl px-3 py-2 bg-[#F8FAFC] group"
-                                >
-                                  <div className="w-2 h-2 rounded-full bg-slate-300 shrink-0" />
-                                  <input
-                                    type="text"
-                                    value={opt}
-                                    onChange={(e) => handleEditOption(q.id, oIdx, e.target.value)}
-                                    className="flex-1 min-w-0 text-xs font-medium text-[#172B3A] focus:outline-none bg-transparent"
-                                  />
-                                  <button
-                                    type="button"
-                                    onClick={() => handleRemoveOption(q.id, oIdx)}
-                                    className="sm:opacity-0 sm:group-hover:opacity-100 text-slate-400 hover:text-red-600 transition-opacity p-1 cursor-pointer"
-                                    title="Xóa lựa chọn"
-                                    aria-label="Xóa lựa chọn"
-                                  >
-                                    <Trash2 className="h-3.5 w-3.5" />
-                                  </button>
-                                </div>
-                              ))}
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() => handleAddOption(q.id)}
-                              className="min-h-[34px] text-xs font-semibold text-[#0F766E] hover:text-[#0D5E58] inline-flex items-center gap-1 pt-1 cursor-pointer"
-                            >
-                              <Plus className="h-3.5 w-3.5" />
-                              <span>Thêm lựa chọn đáp án</span>
-                            </button>
-                          </div>
-                        )}
-
-                        {isQuizMode && (
-                          <div className="pl-0 sm:pl-10 pt-3 border-t border-slate-100 flex flex-wrap gap-3 items-center text-xs">
-                            <div className="flex items-center gap-2">
-                              <span className="text-xs font-semibold text-[#64748B]">Điểm số:</span>
-                              {quizScoreMode === 'manual' ? (
-                                <input
-                                  type="number"
-                                  min="0"
-                                  value={q.points !== undefined ? q.points : 1}
-                                  onChange={(e) => handleUpdatePoints(q.id, Number(e.target.value))}
-                                  className="w-16 min-h-[34px] px-2 py-1 text-xs font-bold font-mono tabular-nums border border-slate-200 rounded-lg text-[#172B3A] bg-[#F8FAFC] focus:bg-white text-center"
-                                />
-                              ) : (
-                                <span className="bg-[#F0FDFA] text-[#0F766E] font-mono tabular-nums font-bold text-xs px-2.5 py-1 rounded-lg border border-[#CCFBF1]">
-                                  {getQuestionPoints(q)}đ
-                                </span>
-                              )}
-                            </div>
-
-                            {['MULTIPLE_CHOICE', 'CHECKBOX', 'DROP_DOWN'].includes(q.type) ? (
-                              <div className="flex items-center gap-2 flex-1 min-w-[200px]">
-                                <span className="text-xs font-semibold text-[#64748B] shrink-0">
-                                  Đáp án đúng:
-                                </span>
-                                <select
-                                  value={q.correctAnswer || ''}
-                                  onChange={(e) => handleUpdateCorrectAnswer(q.id, e.target.value)}
-                                  className="min-h-[36px] text-xs font-semibold text-[#172B3A] border border-slate-200 bg-white rounded-xl py-1.5 px-3 cursor-pointer flex-1 max-w-xs truncate focus:outline-none focus:border-[#0F766E]"
-                                >
-                                  <option value="">-- Chọn đáp án đúng --</option>
-                                  {q.options.map((opt, oIdx) => (
-                                    <option key={oIdx} value={opt}>
-                                      {opt}
-                                    </option>
-                                  ))}
-                                </select>
-                              </div>
-                            ) : (
-                              <div className="flex items-center gap-2 flex-1 min-w-[200px]">
-                                <span className="text-xs font-semibold text-[#64748B] shrink-0">
-                                  Từ khóa đáp án:
-                                </span>
-                                <input
-                                  type="text"
-                                  value={q.correctAnswer || ''}
-                                  onChange={(e) => handleUpdateCorrectAnswer(q.id, e.target.value)}
-                                  placeholder="Nhập từ khóa đáp án đúng"
-                                  className="flex-1 min-h-[36px] px-3 py-1.5 border border-slate-200 rounded-xl text-xs font-medium text-[#172B3A] bg-white focus:outline-none focus:border-[#0F766E]"
-                                />
-                              </div>
-                            )}
-                          </div>
-                        )}
-                      </div>
-
-                      {/* Right: Controls block */}
-                      <div className="w-full lg:w-48 flex flex-row lg:flex-col gap-2 shrink-0 border-t lg:border-t-0 border-slate-100 pt-3 lg:pt-0">
-                        <div className="flex-1 lg:flex-initial">
-                          <select
-                            value={q.type}
-                            onChange={(e) =>
-                              handleUpdateQuestionType(q.id, e.target.value as ParsedQuestion['type'])
-                            }
-                            className="min-h-[38px] text-xs font-semibold text-[#172B3A] border border-slate-200 bg-[#F8FAFC] rounded-xl py-2 px-3 w-full focus:outline-none focus:border-[#0F766E] cursor-pointer"
-                          >
-                            <option value="TEXT">Trả lời ngắn</option>
-                            <option value="PARAGRAPH">Đoạn văn dài</option>
-                            <option value="MULTIPLE_CHOICE">Trắc nghiệm (1 chọn)</option>
-                            <option value="CHECKBOX">Hộp kiểm (Nhiều chọn)</option>
-                            <option value="DROP_DOWN">Danh sách thả xuống</option>
-                          </select>
-                        </div>
-
-                        <div className="flex items-center justify-end gap-2">
-                          <button
-                            type="button"
-                            onClick={() => handleToggleRequired(q.id)}
-                            className={`min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors flex items-center gap-1 cursor-pointer ${
-                              q.required
-                                ? 'bg-amber-50 text-amber-800 border-amber-200'
-                                : 'bg-white text-[#64748B] border-slate-200 hover:bg-slate-50'
-                            }`}
-                          >
-                            <span>Bắt buộc</span>
-                            {q.required && <Check className="h-3.5 w-3.5" />}
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteQuestion(q.id)}
-                            className="min-h-[38px] min-w-[38px] flex items-center justify-center border border-slate-200 hover:border-red-200 text-slate-400 hover:text-red-600 bg-white hover:bg-red-50 rounded-xl transition-colors cursor-pointer"
-                            title="Xóa câu hỏi này"
-                            aria-label="Xóa câu hỏi này"
-                          >
-                            <Trash2 className="h-4 w-4" />
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                ))
+                <div className="p-2.5 rounded-xl bg-[#F0FDFA] text-[#0F766E] border border-[#CCFBF1] shrink-0">
+                  <Loader2 className="h-5 w-5 animate-spin" />
+                </div>
               )}
-            </div>
-
-            {/* Automation export & linking panel (MEDFORM Navy Theme) */}
-            <div className="bg-[#101B2D] text-white rounded-2xl p-5 sm:p-6 border border-slate-800 shadow-lg space-y-4">
-              <h4 className="text-sm font-display font-bold text-[#14B8A6] flex items-center gap-2">
-                <Settings className="h-4.5 w-4.5" />
-                <span>Phương thức khởi tạo &amp; Liên kết Google Sheets</span>
-              </h4>
-
-              <div className="space-y-4">
-                {globalAppsScriptUrl ? (
-                  <div className="bg-slate-900/70 border border-slate-700/80 p-4 rounded-xl flex items-start gap-3">
-                    <input
-                      type="checkbox"
-                      id="use-apps-script-cb"
-                      checked={useAppsScript}
-                      onChange={(e) => setUseAppsScript(e.target.checked)}
-                      className="mt-0.5 h-4 w-4 rounded border-slate-600 text-[#14B8A6] accent-[#14B8A6] shrink-0 cursor-pointer"
-                    />
-                    <div>
-                      <label htmlFor="use-apps-script-cb" className="font-semibold text-xs sm:text-sm text-white block cursor-pointer">
-                        Dùng Google Apps Script để tự động liên kết Form &amp; Sheets ngay (Khuyên dùng)
-                      </label>
-                      <span className="text-xs text-slate-300 block mt-1 leading-relaxed">
-                        Tự động ghép nối biểu mẫu mới vào bảng tính trong thư mục mà không cần liên kết thủ công.
-                      </span>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="bg-amber-500/10 border border-amber-500/30 p-4 rounded-xl flex items-start gap-3">
-                    <AlertCircle className="h-4.5 w-4.5 text-amber-400 shrink-0 mt-0.5" />
-                    <div>
-                      <span className="font-semibold text-xs sm:text-sm text-amber-300 block">
-                        Chưa thiết lập Web App Apps Script cho thư mục này (Không bắt buộc)
-                      </span>
-                      <span className="text-xs text-amber-100/80 block mt-1 leading-relaxed">
-                        Hệ thống vẫn tạo Form và Google Sheet qua Google API tiêu chuẩn khi bạn nhấn <strong>Tạo Form &amp; Sheet</strong> bên dưới.
-                      </span>
-                    </div>
-                  </div>
-                )}
-
-                {/* Google Sheet Connection Selector */}
-                <div className="bg-slate-900/60 border border-slate-700/80 p-4 sm:p-5 rounded-xl space-y-4">
-                  <div className="flex items-center gap-2 pb-2 border-b border-slate-800">
-                    <FileSpreadsheet className="h-4.5 w-4.5 text-[#14B8A6]" />
-                    <span className="font-semibold text-xs sm:text-sm text-white">
-                      Liên kết Google Trang tính (Sheets)
-                    </span>
-                  </div>
-
-                  {isLoadingSheets ? (
-                    <div className="flex items-center gap-2 py-2 text-slate-300">
-                      <Loader2 className="h-4 w-4 animate-spin text-[#14B8A6]" />
-                      <span className="text-xs">Đang kiểm tra tệp Google Sheets trong thư mục...</span>
-                    </div>
-                  ) : existingSheets.length === 1 ? (
-                    <div className="space-y-3">
-                      <div className="flex items-start gap-2.5 bg-[#0F766E]/20 border border-[#14B8A6]/30 p-3.5 rounded-xl">
-                        <Check className="h-4.5 w-4.5 text-[#14B8A6] shrink-0 mt-0.5" />
-                        <div className="min-w-0 flex-1">
-                          <span className="font-semibold text-xs text-[#14B8A6] block">
-                            Tìm thấy 1 tệp Google Sheet trong thư mục:
-                          </span>
-                          <span className="text-xs font-mono text-white block mt-1 truncate bg-[#101B2D] px-2.5 py-1.5 rounded-lg border border-slate-700">
-                            {existingSheets[0].name}
-                          </span>
-                          <span className="text-xs text-slate-300 block mt-1.5">
-                            Biểu mẫu mới sẽ tự động liên kết với tệp Sheet sẵn có này.
-                          </span>
-                        </div>
-                      </div>
-
-                      <div className="flex justify-end">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSheetConnectionMode('create_new');
-                            setSelectedSheetId('');
-                          }}
-                          className="text-xs underline text-[#14B8A6] hover:text-white cursor-pointer"
-                        >
-                          Tôi muốn tạo tệp Sheets mới thay thế
-                        </button>
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="space-y-3 text-xs leading-relaxed">
-                      {existingSheets.length === 0 ? (
-                        <div className="space-y-2">
-                          <p className="text-slate-300">
-                            Thư mục <span className="font-semibold text-white">"{folderName}"</span> chưa có tệp Google Sheets nào.
-                          </p>
-                          <div className="p-3 bg-[#101B2D] rounded-xl border border-slate-700 flex items-center gap-2.5">
-                            <Check className="h-4 w-4 text-[#14B8A6] shrink-0" />
-                            <span className="text-slate-200">
-                              Tự động tạo tệp mới: <strong>{parsedTitle} (Responses)</strong>
-                            </span>
-                          </div>
-                        </div>
-                      ) : (
-                        <div className="space-y-3">
-                          <p className="text-slate-300">
-                            Tìm thấy <strong className="text-white">{existingSheets.length} tệp Google Sheets</strong> trong thư mục. Chọn cách liên kết:
-                          </p>
-
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setSheetConnectionMode('create_new');
-                                setSelectedSheetId('');
-                              }}
-                              className={`p-3.5 rounded-xl border text-left transition-colors cursor-pointer ${
-                                sheetConnectionMode === 'create_new'
-                                  ? 'bg-[#0F766E]/25 border-[#14B8A6] text-white'
-                                  : 'bg-[#101B2D] border-slate-700 text-slate-300 hover:border-slate-500'
-                              }`}
-                            >
-                              <div className="flex items-center gap-2 mb-1">
-                                <div
-                                  className={`w-3.5 h-3.5 rounded-full border flex items-center justify-center ${
-                                    sheetConnectionMode === 'create_new' ? 'border-[#14B8A6]' : 'border-slate-500'
-                                  }`}
-                                >
-                                  {sheetConnectionMode === 'create_new' && (
-                                    <div className="w-2 h-2 bg-[#14B8A6] rounded-full" />
-                                  )}
-                                </div>
-                                <span className="font-semibold text-xs">Tạo tệp Sheets mới</span>
-                              </div>
-                              <p className="text-[11px] text-slate-400">Khởi tạo trang tính riêng cho biểu mẫu mới</p>
-                            </button>
-
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setSheetConnectionMode('link_existing');
-                                if (existingSheets.length > 0 && !selectedSheetId) {
-                                  setSelectedSheetId(existingSheets[0].id);
-                                }
-                              }}
-                              className={`p-3.5 rounded-xl border text-left transition-colors cursor-pointer ${
-                                sheetConnectionMode === 'link_existing'
-                                  ? 'bg-[#0F766E]/25 border-[#14B8A6] text-white'
-                                  : 'bg-[#101B2D] border-slate-700 text-slate-300 hover:border-slate-500'
-                              }`}
-                            >
-                              <div className="flex items-center gap-2 mb-1">
-                                <div
-                                  className={`w-3.5 h-3.5 rounded-full border flex items-center justify-center ${
-                                    sheetConnectionMode === 'link_existing' ? 'border-[#14B8A6]' : 'border-slate-500'
-                                  }`}
-                                >
-                                  {sheetConnectionMode === 'link_existing' && (
-                                    <div className="w-2 h-2 bg-[#14B8A6] rounded-full" />
-                                  )}
-                                </div>
-                                <span className="font-semibold text-xs">Chọn Sheets có sẵn</span>
-                              </div>
-                              <p className="text-[11px] text-slate-400">Ghi phản hồi vào trang tính đã có trong thư mục</p>
-                            </button>
-                          </div>
-
-                          {sheetConnectionMode === 'link_existing' && (
-                            <div className="space-y-1.5 bg-[#101B2D] p-3.5 rounded-xl border border-slate-700">
-                              <label className="text-xs font-semibold text-slate-300 block">
-                                Chọn tệp Google Sheets liên kết:
-                              </label>
-                              <select
-                                value={selectedSheetId}
-                                onChange={(e) => setSelectedSheetId(e.target.value)}
-                                className="w-full min-h-[40px] bg-slate-900 border border-slate-600 text-white rounded-lg px-3 py-2 text-xs focus:outline-none focus:border-[#14B8A6] font-medium cursor-pointer"
-                              >
-                                {existingSheets.map((s) => (
-                                  <option key={s.id} value={s.id} className="bg-[#101B2D]">
-                                    {s.name}
-                                  </option>
-                                ))}
-                              </select>
-                            </div>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
-
-                {!useAppsScript && sheetConnectionMode === 'create_new' && (
-                  <div className="bg-slate-900/70 border border-slate-700/80 p-4 rounded-xl flex items-start gap-3">
-                    <input
-                      type="checkbox"
-                      id="link-sheet-rest"
-                      checked={linkSpreadsheet}
-                      onChange={(e) => setLinkSpreadsheet(e.target.checked)}
-                      className="mt-0.5 h-4 w-4 rounded border-slate-600 text-[#14B8A6] accent-[#14B8A6] shrink-0 cursor-pointer"
-                    />
-                    <div>
-                      <label htmlFor="link-sheet-rest" className="font-semibold text-xs sm:text-sm text-white block cursor-pointer">
-                        Tạo kèm tệp Google Sheets đồng bộ cùng tên
-                      </label>
-                      <span className="text-xs text-slate-300 block mt-1">
-                        Khởi tạo đồng thời 1 trang tính mới trong thư mục để nhận câu trả lời.
-                      </span>
-                    </div>
-                  </div>
-                )}
-
-                <div className="flex flex-col-reverse sm:flex-row justify-between items-stretch sm:items-center gap-3 border-t border-slate-800 pt-4">
-                  <button
-                    type="button"
-                    onClick={handleReset}
-                    className="min-h-[44px] text-xs font-semibold text-slate-300 hover:text-white transition-colors px-4 py-2 hover:bg-white/10 rounded-xl cursor-pointer"
-                  >
-                    Hủy tệp nguồn
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleCreateAutomationFiles}
-                    disabled={isCreating}
-                    className="min-h-[46px] px-6 py-2.5 bg-[#14B8A6] hover:bg-[#0F766E] text-white cursor-pointer rounded-xl text-xs sm:text-sm font-bold shadow-sm flex items-center justify-center gap-2 transition-colors disabled:bg-slate-700 disabled:text-slate-400"
-                  >
-                    {isCreating ? (
-                      <div className="flex items-center gap-2 text-left">
-                        <Loader2 className="h-4 w-4 animate-spin shrink-0" />
-                        <div className="flex flex-col">
-                          <span className="font-semibold text-xs">Đang tạo biểu mẫu...</span>
-                          <span className="text-[11px] text-teal-100 leading-tight">
-                            {creationStage || 'Vui lòng chờ giây lát'}
-                          </span>
-                        </div>
-                      </div>
-                    ) : (
-                      <>
-                        <Play className="h-4 w-4 shrink-0" />
-                        <span>Kích hoạt Tạo Form &amp; Sheet</span>
-                      </>
-                    )}
-                  </button>
-                </div>
-              </div>
-            </div>
-          </motion.div>
-        ) : (
-          /* SECTION 3: SUCCESS RESULT STATE */
-          <motion.div
-            key="success-card"
-            initial={{ opacity: 0, y: 12 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -12 }}
-            className="bg-white rounded-2xl border border-[#99F6E4] p-6 sm:p-8 shadow-[var(--shadow-card)] space-y-6 text-center relative overflow-hidden"
-          >
-            <div className="absolute top-0 left-0 right-0 h-1.5 bg-[#0F766E]" />
-
-            <div className="pt-2 space-y-3">
-              <div className="p-3.5 bg-emerald-50 text-emerald-600 rounded-2xl w-fit mx-auto border border-emerald-200">
-                <CheckCircle2 className="h-8 w-8" />
-              </div>
               <div>
-                <h3 className="font-display font-bold text-lg sm:text-xl text-[#172B3A]">
-                  Khởi tạo và đồng bộ thành công
+                <h3 className="font-display font-bold text-base sm:text-lg text-[#172B3A]">
+                  {analysisError
+                    ? 'Quá trình phân tích gặp sự cố'
+                    : 'Đang đọc hiểu và đối soát cấu trúc tài liệu...'}
                 </h3>
-                <p className="text-[#64748B] text-xs sm:text-sm mt-1">
-                  Google Form và Google Sheets mới đã được lưu trực tiếp trong thư mục Drive của bạn.
+                <p className="text-xs sm:text-sm text-[#64748B] mt-0.5">
+                  {lastSourceContext?.fileName
+                    ? `Tệp nguồn: ${lastSourceContext.fileName}`
+                    : 'Vui lòng giữ mở trang trong giây lát.'}
                 </p>
               </div>
             </div>
 
-            <div className="max-w-md mx-auto space-y-2.5">
-              {creationResult.formEditUrl && (
-                <a
-                  href={creationResult.formEditUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="flex items-center justify-between px-4 py-3.5 border border-slate-200 rounded-xl hover:border-[#0F766E] hover:bg-[#F8FAFC] transition-colors text-left group"
+            {/* Real 8-step Pipeline Checklist */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              {pipelineSteps.map((s) => (
+                <div
+                  key={s.step}
+                  className={`p-3 rounded-xl border flex items-start gap-2.5 text-xs ${
+                    s.status === 'done'
+                      ? 'bg-emerald-50/60 border-emerald-200 text-emerald-900'
+                      : s.status === 'active'
+                      ? 'bg-[#F0FDFA] border-[#0F766E] text-[#172B3A]'
+                      : s.status === 'error'
+                      ? 'bg-red-50 border-red-300 text-red-900'
+                      : 'bg-slate-50 border-slate-200 text-slate-400'
+                  }`}
                 >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <div className="p-2 bg-[#F0FDFA] text-[#0F766E] rounded-lg shrink-0">
-                      <FileText className="h-5 w-5" />
-                    </div>
-                    <div className="min-w-0">
-                      <span className="font-semibold text-xs sm:text-sm text-[#172B3A] block">
-                        Mở chỉnh sửa Google Form
+                  <span className="shrink-0 mt-0.5">
+                    {s.status === 'done' ? (
+                      <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                    ) : s.status === 'active' ? (
+                      <Loader2 className="h-4 w-4 text-[#0F766E] animate-spin" />
+                    ) : s.status === 'error' ? (
+                      <AlertCircle className="h-4 w-4 text-red-600" />
+                    ) : (
+                      <span className="w-4 h-4 rounded-full border border-slate-300 inline-flex items-center justify-center text-[10px] font-bold">
+                        {s.step}
                       </span>
-                      <span className="text-xs text-[#64748B] truncate block">
-                        Kiểm tra và chỉnh sửa câu hỏi trên Google Forms
-                      </span>
-                    </div>
-                  </div>
-                  <ChevronRight className="h-4 w-4 text-slate-400 group-hover:text-[#0F766E] shrink-0" />
-                </a>
-              )}
-
-              {creationResult.formResponseUrl && (
-                <a
-                  href={creationResult.formResponseUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="flex items-center justify-between px-4 py-3.5 border border-slate-200 rounded-xl hover:border-[#2563EB] hover:bg-[#F8FAFC] transition-colors text-left group"
-                >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <div className="p-2 bg-blue-50 text-[#2563EB] rounded-lg shrink-0">
-                      <Eye className="h-5 w-5" />
-                    </div>
-                    <div className="min-w-0">
-                      <span className="font-semibold text-xs sm:text-sm text-[#172B3A] block">
-                        Mở liên kết gửi phản hồi
-                      </span>
-                      <span className="text-xs text-[#64748B] truncate block">
-                        Gửi link này cho người tham gia khảo sát
-                      </span>
-                    </div>
-                  </div>
-                  <ChevronRight className="h-4 w-4 text-slate-400 group-hover:text-[#2563EB] shrink-0" />
-                </a>
-              )}
-
-              {creationResult.sheetUrl && (
-                <a
-                  href={creationResult.sheetUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="flex items-center justify-between px-4 py-3.5 border border-slate-200 rounded-xl hover:border-emerald-500 hover:bg-[#F8FAFC] transition-colors text-left group"
-                >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <div className="p-2 bg-emerald-50 text-emerald-600 rounded-lg shrink-0">
-                      <FileSpreadsheet className="h-5 w-5" />
-                    </div>
-                    <div className="min-w-0">
-                      <span className="font-semibold text-xs sm:text-sm text-[#172B3A] block">
-                        Mở tệp Google Sheets liên kết
-                      </span>
-                      <span className="text-xs text-[#64748B] truncate block">
-                        Xem bảng tính tiếp nhận câu trả lời
-                      </span>
-                    </div>
-                  </div>
-                  <ChevronRight className="h-4 w-4 text-slate-400 group-hover:text-emerald-600 shrink-0" />
-                </a>
-              )}
-            </div>
-
-            {creationResult.wasFallback && (
-              <div className="max-w-md mx-auto bg-emerald-50/70 border border-emerald-200 rounded-xl p-4 sm:p-5 text-left space-y-3 text-xs">
-                <div className="flex items-start gap-2.5">
-                  <CheckCircle2 className="h-5 w-5 text-emerald-600 shrink-0 mt-0.5" />
-                  <div>
-                    <h4 className="font-bold text-[#172B3A] text-sm">
-                      Đã tạo Biểu mẫu &amp; Trang tính thành công
-                    </h4>
-                    <p className="text-[#64748B] mt-1 leading-relaxed">
-                      Để Google Form tự động đổ dữ liệu vào trang tính vừa tạo, bạn vui lòng nối 1 lần theo 4 bước sau:
-                    </p>
+                    )}
+                  </span>
+                  <div className="min-w-0">
+                    <p className="font-semibold">{s.label}</p>
+                    {s.detail && <p className="mt-0.5 opacity-90 break-words">{s.detail}</p>}
                   </div>
                 </div>
+              ))}
+            </div>
 
-                <div className="border-t border-emerald-200/70 pt-3 space-y-2 text-xs text-[#172B3A] leading-relaxed">
-                  <p>
-                    <strong className="text-[#0F766E]">Bước 1:</strong> Mở nút <strong>"Mở chỉnh sửa Google Form"</strong> ở trên.
-                  </p>
-                  <p>
-                    <strong className="text-[#0F766E]">Bước 2:</strong> Chọn thẻ <strong>"Câu trả lời" (Responses)</strong> ở đầu biểu mẫu.
-                  </p>
-                  <p>
-                    <strong className="text-emerald-700">Bước 3:</strong> Nhấp vào biểu tượng <strong>"Liên kết với Trang tính" (Link to Sheets)</strong>.
-                  </p>
-                  <p>
-                    <strong className="text-emerald-700">Bước 4:</strong> Chọn <strong>"Chọn trang tính hiện có"</strong> và trỏ đúng tệp Sheet vừa được tạo ở trên.
-                  </p>
+            {/* Honest Error Box — Never silently fakes AI results */}
+            {analysisError && (
+              <div className="bg-red-50 border border-red-200 rounded-2xl p-4 space-y-4">
+                <div className="text-xs sm:text-sm text-red-900 space-y-1">
+                  <p className="font-bold">Chi tiết lỗi từ hệ thống:</p>
+                  <p className="leading-relaxed">{analysisError}</p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => lastSourceContext && runAiExtractionPipeline(lastSourceContext)}
+                    className="min-h-[40px] px-4 py-2 rounded-xl bg-[#0F766E] hover:bg-[#0D5E58] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    <span>Thử lại bằng AI</span>
+                  </button>
+                  {lastSourceContext?.structuredText && (
+                    <button
+                      type="button"
+                      onClick={handleSwitchToDirectParser}
+                      className="min-h-[40px] px-4 py-2 rounded-xl bg-white border border-slate-300 hover:bg-slate-50 text-[#172B3A] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Settings className="h-3.5 w-3.5" />
+                      <span>Chuyển sang đọc cấu trúc trực tiếp (không dùng AI)</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setStage(1)}
+                    className="min-h-[40px] px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 hover:bg-slate-100 cursor-pointer"
+                  >
+                    Quay lại chọn tài liệu khác
+                  </button>
                 </div>
               </div>
             )}
+          </motion.div>
+        )}
 
-            <div className="border-t border-slate-100 pt-5 max-w-md mx-auto flex flex-col sm:flex-row gap-3">
+        {/* ======================== STAGE 3: REVIEW & EDIT QUESTIONS ======================== */}
+        {stage === 3 && quizDoc && (
+          <motion.div
+            key="stage-3"
+            initial={{ opacity: 0, y: 8 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -8 }}
+            className="space-y-5"
+          >
+            {/* Extraction Meta + KPI Strip */}
+            <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-[var(--shadow-card)] space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <span className="px-2.5 py-1 rounded-lg font-semibold bg-[#F0FDFA] text-[#0F766E] border border-[#CCFBF1]">
+                    {quizDoc.extractionEngine === 'gemini_ai'
+                      ? 'Nguồn đọc: AI Đa phương thức Gemini'
+                      : quizDoc.extractionEngine === 'hybrid_ai_verified'
+                      ? 'Nguồn đọc: AI + Đối chiếu cấu trúc tự động'
+                      : 'Nguồn đọc: Trình đọc cấu trúc trực tiếp'}
+                  </span>
+                  {quizDoc.sourceFileName && (
+                    <span className="text-[#64748B] font-medium truncate max-w-[260px]">
+                      {quizDoc.sourceFileName}
+                    </span>
+                  )}
+                  {draftSavedAt && (
+                    <span className="text-[11px] text-slate-400">
+                      • Đã lưu nháp {new Date(draftSavedAt).toLocaleTimeString('vi-VN')}
+                    </span>
+                  )}
+                </div>
+                <span
+                  className={`px-2.5 py-1 rounded-lg text-xs font-bold border ${
+                    stats.errorCount > 0
+                      ? 'bg-red-50 text-red-700 border-red-200'
+                      : stats.needsReviewCount > 0 || stats.missingCount > 0
+                      ? 'bg-amber-50 text-amber-800 border-amber-200'
+                      : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                  }`}
+                >
+                  {stats.errorCount > 0
+                    ? `${stats.errorCount} lỗi cần sửa`
+                    : stats.needsReviewCount > 0 || stats.missingCount > 0
+                    ? 'Cần rà soát đáp án'
+                    : 'Sẵn sàng xác nhận'}
+                </span>
+              </div>
+
+              {analysisLogNote && (
+                <div className="bg-blue-50 border border-blue-200 rounded-xl px-3.5 py-2.5 text-xs text-blue-900">
+                  {analysisLogNote}
+                </div>
+              )}
+
+              {/* KPI Grid */}
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+                {[
+                  { label: 'Nhóm / Phần', value: stats.groupCount, cls: 'text-[#172B3A]' },
+                  { label: 'Câu hỏi dùng', value: stats.activeQuestions, cls: 'text-[#0F766E]' },
+                  { label: 'Tổng phương án', value: stats.totalOptions, cls: 'text-[#172B3A]' },
+                  { label: 'Đã xác định ĐA', value: stats.verifiedCount, cls: 'text-emerald-700' },
+                  { label: 'Cần kiểm tra', value: stats.needsReviewCount, cls: 'text-amber-700' },
+                  { label: 'Chưa có đáp án', value: stats.missingCount, cls: 'text-red-600' },
+                ].map((kpi) => (
+                  <div
+                    key={kpi.label}
+                    className="rounded-xl bg-[#F8FAFC] border border-slate-200/80 p-3 text-center"
+                  >
+                    <p className={`font-display font-bold text-xl tabular-nums ${kpi.cls}`}>
+                      {kpi.value}
+                    </p>
+                    <p className="text-[11px] font-medium text-[#64748B] mt-0.5">{kpi.label}</p>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Document-Level Warnings */}
+            {quizDoc.documentWarnings.length > 0 && (
+              <div className="bg-amber-50 border border-amber-200 rounded-2xl overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setShowDocWarnings((prev) => !prev)}
+                  className="w-full px-4 py-3 flex items-center justify-between text-left text-xs sm:text-sm font-bold text-amber-950 cursor-pointer"
+                >
+                  <span className="flex items-center gap-2">
+                    <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0" />
+                    <span>Cảnh báo toàn tài liệu ({quizDoc.documentWarnings.length})</span>
+                  </span>
+                  <span className="text-xs underline">
+                    {showDocWarnings ? 'Thu gọn' : 'Xem chi tiết'}
+                  </span>
+                </button>
+                {showDocWarnings && (
+                  <div className="px-4 pb-3.5 space-y-1.5">
+                    {quizDoc.documentWarnings.map((w, idx) => (
+                      <div
+                        key={idx}
+                        className={`text-xs px-3 py-2 rounded-xl border ${
+                          w.severity === 'error'
+                            ? 'bg-red-50 border-red-200 text-red-800'
+                            : w.severity === 'warning'
+                            ? 'bg-white border-amber-200 text-amber-900'
+                            : 'bg-blue-50 border-blue-200 text-blue-900'
+                        }`}
+                      >
+                        {w.message}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Editable Title & Description */}
+            <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-[var(--shadow-card)] grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div>
+                <label className="text-xs font-semibold text-[#64748B] block mb-1">
+                  Tiêu đề bộ câu hỏi
+                </label>
+                <input
+                  type="text"
+                  value={config.formTitle}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    setConfig((prev) => ({ ...prev, formTitle: v }));
+                    setQuizDoc((prev) => (prev ? { ...prev, title: v } : prev));
+                  }}
+                  className="w-full min-h-[42px] px-3.5 py-2 border border-slate-200 rounded-xl text-sm font-semibold text-[#172B3A] bg-[#F8FAFC] focus:bg-white focus:border-[#0F766E] focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="text-xs font-semibold text-[#64748B] block mb-1">
+                  Mô tả / hướng dẫn chung
+                </label>
+                <input
+                  type="text"
+                  value={config.formDescription}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    setConfig((prev) => ({ ...prev, formDescription: v }));
+                    setQuizDoc((prev) => (prev ? { ...prev, description: v } : prev));
+                  }}
+                  placeholder="Hướng dẫn làm bài, số hiệu thông tư..."
+                  className="w-full min-h-[42px] px-3.5 py-2 border border-slate-200 rounded-xl text-sm text-[#172B3A] bg-[#F8FAFC] focus:bg-white focus:border-[#0F766E] focus:outline-none"
+                />
+              </div>
+            </div>
+
+            {/* Filters & Group Actions */}
+            <div className="bg-white rounded-2xl border border-slate-200 p-3.5 sm:p-4 shadow-[var(--shadow-card)] flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2 flex-1">
+                <div className="relative flex-1 min-w-[200px]">
+                  <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Tìm nội dung câu hỏi, phương án..."
+                    className="w-full min-h-[38px] pl-9 pr-3 py-1.5 border border-slate-200 rounded-xl text-xs bg-[#F8FAFC] focus:bg-white focus:border-[#0F766E] focus:outline-none"
+                  />
+                </div>
+                <select
+                  value={selectedGroupFilter}
+                  onChange={(e) => setSelectedGroupFilter(e.target.value)}
+                  className="min-h-[38px] px-3 py-1.5 border border-slate-200 rounded-xl text-xs font-semibold text-[#172B3A] bg-[#F8FAFC] focus:border-[#0F766E] focus:outline-none cursor-pointer"
+                >
+                  <option value="all">Tất cả nhóm ({quizDoc.groups.length})</option>
+                  {quizDoc.groups.map((g) => (
+                    <option key={g.id} value={g.id}>
+                      {g.title}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={statusFilter}
+                  onChange={(e) => setStatusFilter(e.target.value as QuestionFilter)}
+                  className="min-h-[38px] px-3 py-1.5 border border-slate-200 rounded-xl text-xs font-semibold text-[#172B3A] bg-[#F8FAFC] focus:border-[#0F766E] focus:outline-none cursor-pointer"
+                >
+                  <option value="all">Mọi trạng thái</option>
+                  <option value="warnings">Có cảnh báo / đánh dấu</option>
+                  <option value="needs_review">Đáp án cần kiểm tra</option>
+                  <option value="missing">Chưa có đáp án</option>
+                  <option value="excluded">Đã loại tạm ({stats.excludedCount})</option>
+                </select>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleAddGroup}
+                  className="min-h-[38px] px-3 py-1.5 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-[#172B3A] inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <FolderPlus className="h-3.5 w-3.5" />
+                  <span>Thêm nhóm</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleAddQuestion()}
+                  className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#0F766E] hover:bg-[#0D5E58] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>Thêm câu hỏi</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Grouped Editable Question Cards */}
+            <div className="space-y-6">
+              {quizDoc.groups
+                .filter((g) => selectedGroupFilter === 'all' || g.id === selectedGroupFilter)
+                .map((grp) => {
+                  const grpQuestions = filteredQuestions.filter((q) => q.groupId === grp.id);
+                  if (
+                    grpQuestions.length === 0 &&
+                    (searchQuery || statusFilter !== 'all')
+                  ) {
+                    return null;
+                  }
+                  return (
+                    <div key={grp.id} className="space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+                        <div className="flex items-center gap-2 flex-1 min-w-[220px]">
+                          <Layers className="h-4 w-4 text-[#0F766E] shrink-0" />
+                          <input
+                            type="text"
+                            value={grp.title}
+                            onChange={(e) => handleRenameGroup(grp.id, e.target.value)}
+                            className="flex-1 min-h-[36px] px-2.5 py-1 rounded-lg border border-transparent hover:border-slate-300 focus:border-[#0F766E] focus:bg-white bg-transparent font-display font-bold text-sm sm:text-base text-[#172B3A] focus:outline-none"
+                          />
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className="text-xs font-semibold text-[#64748B]">
+                            {grpQuestions.length} câu hiển thị
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleAddQuestion(grp.id)}
+                            className="text-xs font-semibold text-[#0F766E] hover:underline inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Plus className="h-3.5 w-3.5" />
+                            <span>Thêm câu vào nhóm</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      {grpQuestions.length === 0 ? (
+                        <div className="bg-slate-50 border border-dashed border-slate-300 rounded-2xl p-6 text-center text-xs text-[#64748B]">
+                          Nhóm này chưa có câu hỏi nào. Nhấn &quot;Thêm câu vào nhóm&quot; để bổ sung.
+                        </div>
+                      ) : (
+                        <div className="space-y-3.5">
+                          {grpQuestions.map((q, idx) => {
+                            const globalIdx = quizDoc.questions.findIndex((item) => item.id === q.id);
+                            return (
+                              <QuizQuestionEditorCard
+                                key={q.id}
+                                question={q}
+                                displayIndex={idx}
+                                isFirstInList={globalIdx === 0}
+                                isLastInList={globalIdx === quizDoc.questions.length - 1}
+                                computedPoints={getComputedPoints(q)}
+                                isQuizMode={config.isQuizMode}
+                                onUpdate={handleUpdateQuestion}
+                                onMove={handleMoveQuestion}
+                                onDelete={handleDeleteQuestion}
+                                onApplyAiSuggestion={handleApplyAiSuggestion}
+                              />
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+            </div>
+
+            {/* Bottom Navigation Bar */}
+            <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-[var(--shadow-card)] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <button
                 type="button"
-                onClick={handleReset}
-                className="min-h-[44px] flex-1 py-2.5 px-4 border border-slate-300 hover:bg-slate-50 text-[#172B3A] font-semibold text-xs sm:text-sm rounded-xl transition-colors cursor-pointer"
+                onClick={() => setStage(1)}
+                className="min-h-[42px] px-4 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs sm:text-sm font-semibold text-[#172B3A] inline-flex items-center justify-center gap-2 cursor-pointer"
               >
-                Tạo Form khác
+                <ArrowLeft className="h-4 w-4" />
+                <span>Chọn tài liệu khác</span>
               </button>
               <button
                 type="button"
-                onClick={() => onSuccess()}
-                className="min-h-[44px] flex-1 py-2.5 px-4 bg-[#0F766E] hover:bg-[#0D5E58] text-white font-semibold text-xs sm:text-sm rounded-xl shadow-sm transition-colors cursor-pointer"
+                onClick={() => setStage(4)}
+                className="min-h-[44px] px-6 py-2.5 rounded-xl bg-[#0F766E] hover:bg-[#0D5E58] text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer"
               >
-                Quay lại danh sách Form
+                <span>Tiếp tục: Xác nhận đáp án</span>
+                <ArrowRight className="h-4 w-4" />
+              </button>
+            </div>
+          </motion.div>
+        )}
+
+        {/* ======================== STAGE 4: ANSWER KEY CONFIRMATION MATRIX ======================== */}
+        {stage === 4 && quizDoc && (
+          <motion.div
+            key="stage-4"
+            initial={{ opacity: 0, y: 8 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -8 }}
+            className="space-y-5"
+          >
+            {/* Header & Optional AI Suggestion Action */}
+            <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-[var(--shadow-card)] flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+              <div className="space-y-1">
+                <h3 className="font-display font-bold text-base sm:text-lg text-[#172B3A] flex items-center gap-2">
+                  <ShieldCheck className="h-5 w-5 text-[#0F766E]" />
+                  <span>Bảng đối chiếu & Xác nhận đáp án trước khi xuất bản</span>
+                </h3>
+                <p className="text-xs sm:text-sm text-[#64748B]">
+                  Đáp án chỉ được đánh dấu <strong>Đã xác định</strong> khi trích xuất từ tài liệu gốc hoặc được bạn chọn trực tiếp. Hệ thống tuyệt đối không tự điền đáp án chính thức.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleRequestAiSuggestions}
+                disabled={isSuggestingAnswers}
+                className="min-h-[42px] px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 shrink-0 cursor-pointer disabled:bg-slate-300"
+              >
+                {isSuggestingAnswers ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Sparkles className="h-4 w-4" />
+                )}
+                <span>Đề xuất đáp án tham khảo bằng AI</span>
+              </button>
+            </div>
+
+            {suggestStatusMessage && (
+              <div className="bg-indigo-50 border border-indigo-200 rounded-xl px-4 py-3 text-xs sm:text-sm text-indigo-900">
+                {suggestStatusMessage}
+              </div>
+            )}
+
+            {/* Answer-Key Matrix per Group */}
+            <div className="space-y-4">
+              {quizDoc.groups.map((grp) => {
+                const grpQuestions = quizDoc.questions.filter((q) => q.groupId === grp.id);
+                if (grpQuestions.length === 0) return null;
+                return (
+                  <div
+                    key={grp.id}
+                    className="bg-white rounded-2xl border border-slate-200 shadow-[var(--shadow-card)] overflow-hidden"
+                  >
+                    <div className="px-4 py-3 bg-[#101B2D] text-white flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-display font-bold text-sm">{grp.title}</span>
+                      <span className="text-[11px] font-mono text-slate-300">
+                        {grpQuestions.filter((q) => !q.excluded && q.answerStatus === 'verified').length}/
+                        {grpQuestions.filter((q) => !q.excluded).length} câu đã xác định đáp án
+                      </span>
+                    </div>
+
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left border-collapse min-w-[680px]">
+                        <thead>
+                          <tr className="bg-[#F8FAFC] border-b border-slate-200 text-[11px] font-bold text-[#64748B] uppercase tracking-wider">
+                            <th className="py-2.5 px-3 w-16">Câu</th>
+                            <th className="py-2.5 px-3">Nội dung rút gọn</th>
+                            <th className="py-2.5 px-3 w-48">Chọn đáp án đúng</th>
+                            <th className="py-2.5 px-3 w-36">Trạng thái</th>
+                            <th className="py-2.5 px-3 w-40 text-right">Thao tác nhanh</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 text-xs">
+                          {grpQuestions.map((q, idx) => {
+                            const isChoice =
+                              q.type === 'MULTIPLE_CHOICE' ||
+                              q.type === 'CHECKBOX' ||
+                              q.type === 'DROP_DOWN';
+                            const labelSummary = getCorrectAnswerLabels(q);
+                            return (
+                              <tr
+                                key={q.id}
+                                className={
+                                  q.excluded
+                                    ? 'bg-slate-50 opacity-60'
+                                    : q.answerStatus === 'missing' && !q.notGraded
+                                    ? 'bg-red-50/30'
+                                    : q.answerStatus === 'needs_review'
+                                    ? 'bg-amber-50/40'
+                                    : ''
+                                }
+                              >
+                                <td className="py-2.5 px-3 font-mono font-bold text-[#172B3A]">
+                                  {q.sourceQuestionNumber ?? idx + 1}
+                                </td>
+                                <td className="py-2.5 px-3 max-w-md">
+                                  <p className="text-[#172B3A] font-medium line-clamp-2">
+                                    {q.title || '(Chưa có nội dung)'}
+                                  </p>
+                                  {q.aiSuggestedAnswerLabels && q.aiSuggestedAnswerLabels.length > 0 && (
+                                    <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] text-indigo-800 bg-indigo-50 border border-indigo-200 rounded-lg px-2 py-1">
+                                      <span>
+                                        Gợi ý AI: <strong>{q.aiSuggestedAnswerLabels.join(', ')}</strong>
+                                        {q.aiSuggestedExplanation ? ` — ${q.aiSuggestedExplanation}` : ''}
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleApplyAiSuggestion(q.id)}
+                                        className="font-bold text-indigo-700 underline cursor-pointer shrink-0"
+                                      >
+                                        Áp dụng
+                                      </button>
+                                    </div>
+                                  )}
+                                </td>
+                                <td className="py-2.5 px-3">
+                                  {isChoice ? (
+                                    <div className="flex flex-wrap gap-1">
+                                      {q.options.map((opt, oIdx) => {
+                                        const selected = q.correctAnswerIndices.includes(oIdx);
+                                        return (
+                                          <button
+                                            key={opt.id}
+                                            type="button"
+                                            disabled={q.excluded}
+                                            onClick={() => {
+                                              let nextIndices: number[];
+                                              if (q.type === 'CHECKBOX') {
+                                                nextIndices = selected
+                                                  ? q.correctAnswerIndices.filter((i) => i !== oIdx)
+                                                  : [...q.correctAnswerIndices, oIdx].sort((a, b) => a - b);
+                                              } else {
+                                                nextIndices = selected ? [] : [oIdx];
+                                              }
+                                              const nextTexts = nextIndices
+                                                .map((i) => q.options[i]?.text)
+                                                .filter((t): t is string => Boolean(t));
+                                              handleUpdateQuestion(q.id, {
+                                                correctAnswerIndices: nextIndices,
+                                                correctAnswers: nextTexts,
+                                                correctAnswer: nextTexts[0] || '',
+                                                answerStatus: nextIndices.length > 0 ? 'verified' : 'missing',
+                                                answerSource: nextIndices.length > 0 ? 'manual' : 'none',
+                                                answerKeyLabel: nextIndices
+                                                  .map((i) => q.options[i]?.label || OPTION_LABELS[i])
+                                                  .join(', '),
+                                                answerConfidence: nextIndices.length > 0 ? 100 : 0,
+                                                notGraded: nextIndices.length > 0 ? false : q.notGraded,
+                                                markedForReview: false,
+                                              });
+                                            }}
+                                            className={`w-7 h-7 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
+                                              selected
+                                                ? 'bg-emerald-600 border-emerald-600 text-white'
+                                                : 'bg-white border-slate-300 text-[#172B3A] hover:border-[#0F766E]'
+                                            }`}
+                                          >
+                                            {opt.label || OPTION_LABELS[oIdx]}
+                                          </button>
+                                        );
+                                      })}
+                                    </div>
+                                  ) : (
+                                    <span className="text-[11px] text-[#64748B]">
+                                      {q.type === 'TEXT' ? 'Trả lời ngắn' : 'Tự luận'}
+                                    </span>
+                                  )}
+                                </td>
+                                <td className="py-2.5 px-3">
+                                  {q.excluded ? (
+                                    <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-semibold bg-slate-200 text-slate-700">
+                                      Đã loại
+                                    </span>
+                                  ) : q.notGraded ? (
+                                    <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-semibold bg-slate-100 text-slate-600 border border-slate-300">
+                                      Không tính điểm
+                                    </span>
+                                  ) : q.answerStatus === 'verified' ? (
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                      <CheckCircle2 className="h-3 w-3" />
+                                      <span>Đã xác định ({labelSummary})</span>
+                                    </span>
+                                  ) : q.answerStatus === 'needs_review' ? (
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold bg-amber-50 text-amber-800 border border-amber-200">
+                                      <AlertTriangle className="h-3 w-3" />
+                                      <span>Cần kiểm tra</span>
+                                    </span>
+                                  ) : (
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold bg-red-50 text-red-700 border border-red-200">
+                                      <HelpCircle className="h-3 w-3" />
+                                      <span>Chưa có ĐA</span>
+                                    </span>
+                                  )}
+                                </td>
+                                <td className="py-2.5 px-3 text-right space-x-2 whitespace-nowrap">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleUpdateQuestion(q.id, { notGraded: !q.notGraded })
+                                    }
+                                    className="text-[11px] font-semibold text-slate-600 hover:text-[#172B3A] underline cursor-pointer"
+                                  >
+                                    {q.notGraded ? 'Tính điểm' : 'Không tính điểm'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleUpdateQuestion(q.id, { excluded: !q.excluded })
+                                    }
+                                    className="text-[11px] font-semibold text-red-600 hover:underline cursor-pointer"
+                                  >
+                                    {q.excluded ? 'Khôi phục' : 'Loại'}
+                                  </button>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Confirmation Checkbox Gate */}
+            <div
+              className={`rounded-2xl border p-4 sm:p-5 transition-colors ${
+                answersConfirmed
+                  ? 'bg-emerald-50 border-emerald-300'
+                  : 'bg-[#F8FAFC] border-slate-300'
+              }`}
+            >
+              <label className="flex items-start gap-3 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={answersConfirmed}
+                  onChange={(e) => setAnswersConfirmed(e.target.checked)}
+                  className="mt-0.5 h-5 w-5 rounded accent-[#0F766E] shrink-0"
+                />
+                <div className="text-xs sm:text-sm space-y-0.5">
+                  <p className="font-bold text-[#172B3A]">
+                    Tôi đã kiểm tra nội dung câu hỏi và xác nhận danh sách đáp án trước khi tạo Google Form
+                  </p>
+                  <p className="text-[#64748B]">
+                    Hiện có <strong>{stats.verifiedCount}</strong> câu đã xác định,{' '}
+                    <strong>{stats.needsReviewCount}</strong> câu cần kiểm tra,{' '}
+                    <strong>{stats.missingCount}</strong> câu chưa có đáp án trong tổng{' '}
+                    <strong>{stats.activeQuestions}</strong> câu sẽ xuất bản.
+                  </p>
+                </div>
+              </label>
+            </div>
+
+            <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-[var(--shadow-card)] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <button
+                type="button"
+                onClick={() => setStage(3)}
+                className="min-h-[42px] px-4 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs sm:text-sm font-semibold text-[#172B3A] inline-flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <ArrowLeft className="h-4 w-4" />
+                <span>Quay lại chỉnh sửa câu hỏi</span>
+              </button>
+              <button
+                type="button"
+                disabled={!answersConfirmed}
+                onClick={() => setStage(5)}
+                className="min-h-[44px] px-6 py-2.5 rounded-xl bg-[#0F766E] hover:bg-[#0D5E58] text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 disabled:bg-slate-300 cursor-pointer"
+              >
+                <span>Tiếp tục: Thiết lập Google Form</span>
+                <ArrowRight className="h-4 w-4" />
+              </button>
+            </div>
+          </motion.div>
+        )}
+
+        {/* ======================== STAGE 5: CONFIGURE & CREATE GOOGLE FORM ======================== */}
+        {stage === 5 && quizDoc && (
+          <motion.div
+            key="stage-5"
+            initial={{ opacity: 0, y: 8 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -8 }}
+            className="space-y-5"
+          >
+            <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-6 shadow-[var(--shadow-card)] space-y-5">
+              <h3 className="font-display font-bold text-base sm:text-lg text-[#172B3A]">
+                Thiết lập thông số xuất bản Google Form
+              </h3>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div>
+                  <label className="text-xs font-semibold text-[#64748B] block mb-1">
+                    Tên biểu mẫu Google Form
+                  </label>
+                  <input
+                    type="text"
+                    value={config.formTitle}
+                    onChange={(e) => setConfig((p) => ({ ...p, formTitle: e.target.value }))}
+                    className="w-full min-h-[42px] px-3.5 py-2 border border-slate-200 rounded-xl text-sm font-semibold text-[#172B3A] bg-[#F8FAFC] focus:bg-white focus:border-[#0F766E] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-semibold text-[#64748B] block mb-1">
+                    Ghi chú thời gian làm bài (tùy chọn)
+                  </label>
+                  <input
+                    type="text"
+                    value={config.timeLimitNote}
+                    onChange={(e) => setConfig((p) => ({ ...p, timeLimitNote: e.target.value }))}
+                    placeholder="VD: 15 phút"
+                    className="w-full min-h-[42px] px-3.5 py-2 border border-slate-200 rounded-xl text-sm text-[#172B3A] bg-[#F8FAFC] focus:bg-white focus:border-[#0F766E] focus:outline-none"
+                  />
+                </div>
+                <div className="md:col-span-2">
+                  <label className="text-xs font-semibold text-[#64748B] block mb-1">
+                    Mô tả biểu mẫu
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={config.formDescription}
+                    onChange={(e) => setConfig((p) => ({ ...p, formDescription: e.target.value }))}
+                    className="w-full px-3.5 py-2 border border-slate-200 rounded-xl text-sm text-[#172B3A] bg-[#F8FAFC] focus:bg-white focus:border-[#0F766E] focus:outline-none resize-y"
+                  />
+                </div>
+              </div>
+
+              {/* Output Mode for Multi-group documents */}
+              {quizDoc.groups.length > 1 && (
+                <div className="bg-[#F8FAFC] border border-slate-200 rounded-2xl p-4 space-y-2.5">
+                  <span className="text-xs font-bold text-[#172B3A] block">
+                    Cách tạo biểu mẫu cho {quizDoc.groups.length} nhóm câu hỏi
+                  </span>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <button
+                      type="button"
+                      onClick={() => setConfig((p) => ({ ...p, outputMode: 'single_with_sections' }))}
+                      className={`p-3.5 rounded-xl border text-left text-xs cursor-pointer ${
+                        config.outputMode === 'single_with_sections'
+                          ? 'bg-[#F0FDFA] border-[#0F766E] ring-1 ring-[#0F766E]'
+                          : 'bg-white border-slate-200'
+                      }`}
+                    >
+                      <span className="font-bold text-[#172B3A] block">
+                        Gộp thành 1 Google Form (có chia Phần / Section)
+                      </span>
+                      <span className="text-[#64748B] mt-0.5 block">
+                        Mỗi nhóm câu hỏi sẽ trở thành một Section riêng biệt trong cùng một Form.
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfig((p) => ({ ...p, outputMode: 'separate_per_group' }))}
+                      className={`p-3.5 rounded-xl border text-left text-xs cursor-pointer ${
+                        config.outputMode === 'separate_per_group'
+                          ? 'bg-[#F0FDFA] border-[#0F766E] ring-1 ring-[#0F766E]'
+                          : 'bg-white border-slate-200'
+                      }`}
+                    >
+                      <span className="font-bold text-[#172B3A] block">
+                        Tách riêng mỗi nhóm thành 1 Google Form
+                      </span>
+                      <span className="text-[#64748B] mt-0.5 block">
+                        Rất phù hợp khi cần link riêng cho Đầu vào và Đầu ra.
+                      </span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Quiz Scoring */}
+              <div className="bg-[#F0FDFA] border border-[#CCFBF1] rounded-2xl p-4 space-y-3">
+                <label className="flex items-center justify-between gap-3 cursor-pointer">
+                  <div>
+                    <span className="font-bold text-sm text-[#172B3A] block">
+                      Bật chế độ Bài kiểm tra (Google Form Quiz)
+                    </span>
+                    <span className="text-xs text-[#64748B]">
+                      Tự động chấm điểm dựa trên các đáp án đã xác nhận (Tổng điểm dự kiến:{' '}
+                      <strong>{totalComputedPoints}</strong> điểm).
+                    </span>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={config.isQuizMode}
+                    onChange={(e) => setConfig((p) => ({ ...p, isQuizMode: e.target.checked }))}
+                    className="h-5 w-5 rounded accent-[#0F766E]"
+                  />
+                </label>
+
+                {config.isQuizMode && (
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-[#CCFBF1]">
+                    <select
+                      value={config.quizScoreMode}
+                      onChange={(e) =>
+                        setConfig((p) => ({
+                          ...p,
+                          quizScoreMode: e.target.value as QuizFormCreationConfig['quizScoreMode'],
+                        }))
+                      }
+                      className="min-h-[38px] px-3 py-1.5 border border-[#99F6E4] rounded-xl text-xs font-semibold bg-white text-[#172B3A]"
+                    >
+                      <option value="fixed">Điểm cố định mỗi câu</option>
+                      <option value="equal">Chia đều theo tổng điểm</option>
+                      <option value="manual">Giữ điểm từng câu đã chỉnh</option>
+                    </select>
+                    {config.quizScoreMode === 'fixed' && (
+                      <input
+                        type="number"
+                        min={0}
+                        value={config.fixedPointsValue}
+                        onChange={(e) =>
+                          setConfig((p) => ({
+                            ...p,
+                            fixedPointsValue: Math.max(0, Number(e.target.value) || 0),
+                          }))
+                        }
+                        className="min-h-[38px] px-3 py-1.5 border border-[#99F6E4] rounded-xl text-xs font-mono font-bold bg-white"
+                        placeholder="Điểm / câu"
+                      />
+                    )}
+                    {config.quizScoreMode === 'equal' && (
+                      <input
+                        type="number"
+                        min={1}
+                        value={config.totalQuizPoints}
+                        onChange={(e) =>
+                          setConfig((p) => ({
+                            ...p,
+                            totalQuizPoints: Math.max(1, Number(e.target.value) || 10),
+                          }))
+                        }
+                        className="min-h-[38px] px-3 py-1.5 border border-[#99F6E4] rounded-xl text-xs font-mono font-bold bg-white"
+                        placeholder="Tổng điểm"
+                      />
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Additional Toggles */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                <label className="p-3 rounded-xl border border-slate-200 flex items-center gap-2.5 cursor-pointer bg-[#F8FAFC]">
+                  <input
+                    type="checkbox"
+                    checked={config.requireAllQuestions}
+                    onChange={(e) => {
+                      const val = e.target.checked;
+                      setConfig((p) => ({ ...p, requireAllQuestions: val }));
+                      updateQuizDocument((prev) => ({
+                        ...prev,
+                        questions: prev.questions.map((q) => ({ ...q, required: val })),
+                      }));
+                    }}
+                    className="h-4 w-4 accent-[#0F766E]"
+                  />
+                  <span className="font-semibold text-[#172B3A]">Bắt buộc tất cả câu hỏi</span>
+                </label>
+
+                <label className="p-3 rounded-xl border border-slate-200 flex items-center gap-2.5 cursor-pointer bg-[#F8FAFC]">
+                  <input
+                    type="checkbox"
+                    checked={config.shuffleOptions}
+                    onChange={(e) => setConfig((p) => ({ ...p, shuffleOptions: e.target.checked }))}
+                    className="h-4 w-4 accent-[#0F766E]"
+                  />
+                  <span className="font-semibold text-[#172B3A]">Xáo trộn phương án (REST API)</span>
+                </label>
+
+                <label className="p-3 rounded-xl border border-slate-200 flex items-center gap-2.5 cursor-pointer bg-[#F8FAFC]">
+                  <input
+                    type="checkbox"
+                    checked={config.shuffleQuestions}
+                    onChange={(e) => setConfig((p) => ({ ...p, shuffleQuestions: e.target.checked }))}
+                    className="h-4 w-4 accent-[#0F766E]"
+                  />
+                  <span className="font-semibold text-[#172B3A]">Xáo trộn câu hỏi (Apps Script)</span>
+                </label>
+
+                <label className="p-3 rounded-xl border border-slate-200 flex items-center gap-2.5 cursor-pointer bg-[#F8FAFC]">
+                  <input
+                    type="checkbox"
+                    checked={config.collectEmail}
+                    onChange={(e) => setConfig((p) => ({ ...p, collectEmail: e.target.checked }))}
+                    className="h-4 w-4 accent-[#0F766E]"
+                  />
+                  <span className="font-semibold text-[#172B3A]">Thu thập Email người làm</span>
+                </label>
+              </div>
+
+              {/* Creation Channel & Google Sheets */}
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 pt-2 border-t border-slate-100">
+                <div className="space-y-2">
+                  <span className="text-xs font-bold text-[#172B3A] block">
+                    Phương thức tạo Google Form
+                  </span>
+                  <div className="space-y-2">
+                    <label
+                      className={`p-3 rounded-xl border flex items-start gap-2.5 text-xs cursor-pointer ${
+                        config.useAppsScript && globalAppsScriptUrl
+                          ? 'bg-[#F0FDFA] border-[#0F766E]'
+                          : 'bg-white border-slate-200'
+                      } ${!globalAppsScriptUrl ? 'opacity-60' : ''}`}
+                    >
+                      <input
+                        type="radio"
+                        checked={config.useAppsScript && Boolean(globalAppsScriptUrl)}
+                        disabled={!globalAppsScriptUrl}
+                        onChange={() => setConfig((p) => ({ ...p, useAppsScript: true }))}
+                        className="mt-0.5 accent-[#0F766E]"
+                      />
+                      <div>
+                        <span className="font-bold text-[#172B3A] block">
+                          Qua Google Apps Script (Tự động liên kết Sheet)
+                        </span>
+                        <span className="text-[#64748B]">
+                          {globalAppsScriptUrl
+                            ? 'Hỗ trợ liên kết đích phản hồi sang Google Sheets và xáo trộn câu hỏi.'
+                            : 'Chưa cấu hình URL Apps Script trong mục Cấu hình Apps Script.'}
+                        </span>
+                      </div>
+                    </label>
+                    <label
+                      className={`p-3 rounded-xl border flex items-start gap-2.5 text-xs cursor-pointer ${
+                        !config.useAppsScript || !globalAppsScriptUrl
+                          ? 'bg-[#F0FDFA] border-[#0F766E]'
+                          : 'bg-white border-slate-200'
+                      }`}
+                    >
+                      <input
+                        type="radio"
+                        checked={!config.useAppsScript || !globalAppsScriptUrl}
+                        onChange={() => setConfig((p) => ({ ...p, useAppsScript: false }))}
+                        className="mt-0.5 accent-[#0F766E]"
+                      />
+                      <div>
+                        <span className="font-bold text-[#172B3A] block">
+                          Qua Google Forms REST API trực tiếp
+                        </span>
+                        <span className="text-[#64748B]">
+                          Nhanh, ổn định, hỗ trợ xáo trộn phương án và đối soát ngay sau khi tạo.
+                        </span>
+                      </div>
+                    </label>
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  <span className="text-xs font-bold text-[#172B3A] block flex items-center gap-1.5">
+                    <FileSpreadsheet className="h-4 w-4 text-emerald-600" />
+                    <span>Liên kết Google Sheets lưu kết quả</span>
+                  </span>
+                  <select
+                    value={config.sheetConnectionMode}
+                    onChange={(e) =>
+                      setConfig((p) => ({
+                        ...p,
+                        sheetConnectionMode: e.target.value as QuizFormCreationConfig['sheetConnectionMode'],
+                      }))
+                    }
+                    className="w-full min-h-[40px] px-3 py-1.5 border border-slate-200 rounded-xl text-xs font-semibold bg-[#F8FAFC] text-[#172B3A]"
+                  >
+                    <option value="create_new">Tạo mới tệp Google Sheet trong thư mục này</option>
+                    <option value="link_existing">Liên kết tới Google Sheet có sẵn</option>
+                    <option value="none">Không tạo / liên kết Sheet lúc này</option>
+                  </select>
+
+                  {config.sheetConnectionMode === 'link_existing' && (
+                    <div className="space-y-1">
+                      {isLoadingSheets ? (
+                        <p className="text-xs text-[#64748B]">Đang tải danh sách Google Sheet...</p>
+                      ) : folderSheets.length === 0 ? (
+                        <p className="text-xs text-amber-700">
+                          Chưa tìm thấy Google Sheet nào trong thư mục này.
+                        </p>
+                      ) : (
+                        <select
+                          value={config.selectedSheetId}
+                          onChange={(e) =>
+                            setConfig((p) => ({ ...p, selectedSheetId: e.target.value }))
+                          }
+                          className="w-full min-h-[38px] px-3 py-1.5 border border-slate-200 rounded-xl text-xs bg-white"
+                        >
+                          {folderSheets.map((s) => (
+                            <option key={s.id} value={s.id}>
+                              {s.name}
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {creationError && (
+                <div className="bg-red-50 border border-red-200 rounded-xl p-3.5 text-xs sm:text-sm text-red-800 flex items-start gap-2">
+                  <AlertCircle className="h-4.5 w-4.5 shrink-0 mt-0.5" />
+                  <span>{creationError}</span>
+                </div>
+              )}
+            </div>
+
+            <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-[var(--shadow-card)] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <button
+                type="button"
+                disabled={isCreating}
+                onClick={() => setStage(4)}
+                className="min-h-[42px] px-4 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs sm:text-sm font-semibold text-[#172B3A] inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+              >
+                <ArrowLeft className="h-4 w-4" />
+                <span>Quay lại xác nhận đáp án</span>
+              </button>
+              <button
+                type="button"
+                disabled={isCreating}
+                onClick={handleCreateGoogleForms}
+                className="min-h-[46px] px-7 py-2.5 rounded-xl bg-[#0F766E] hover:bg-[#0D5E58] text-white text-sm font-bold inline-flex items-center justify-center gap-2 shadow-sm disabled:bg-slate-300 cursor-pointer"
+              >
+                {isCreating ? (
+                  <>
+                    <Loader2 className="h-4.5 w-4.5 animate-spin" />
+                    <span>{creationProgressText || 'Đang tạo Google Form...'}</span>
+                  </>
+                ) : (
+                  <>
+                    <Play className="h-4 w-4" />
+                    <span>
+                      {config.outputMode === 'separate_per_group' && quizDoc.groups.length > 1
+                        ? `Tạo ${quizDoc.groups.length} Google Form riêng biệt`
+                        : 'Tạo Google Form ngay'}
+                    </span>
+                  </>
+                )}
+              </button>
+            </div>
+          </motion.div>
+        )}
+
+        {/* ======================== STAGE 6: COMPLETE & POST-VERIFICATION ======================== */}
+        {stage === 6 && createdSummaries.length > 0 && (
+          <motion.div
+            key="stage-6"
+            initial={{ opacity: 0, scale: 0.99 }}
+            animate={{ opacity: 1, scale: 1 }}
+            exit={{ opacity: 0 }}
+            className="space-y-5"
+          >
+            <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-5 sm:p-6 flex items-start gap-3.5">
+              <div className="p-2.5 bg-emerald-600 text-white rounded-xl shrink-0">
+                <CheckCircle2 className="h-6 w-6" />
+              </div>
+              <div>
+                <h3 className="font-display font-bold text-lg text-emerald-950">
+                  Đã tạo thành công {createdSummaries.length} Google Form!
+                </h3>
+                <p className="text-xs sm:text-sm text-emerald-800 mt-1">
+                  Biểu mẫu đã được lưu vào thư mục <strong>{folderName}</strong> và đối soát trực tiếp qua Google Forms API.
+                </p>
+              </div>
+            </div>
+
+            <div className="space-y-4">
+              {createdSummaries.map((summary) => (
+                <div
+                  key={summary.formId}
+                  className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-6 shadow-[var(--shadow-card)] space-y-4"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div>
+                      <h4 className="font-display font-bold text-base text-[#172B3A]">
+                        {summary.title}
+                      </h4>
+                      <p className="text-xs text-[#64748B] mt-0.5">
+                        {summary.questionCount} câu hỏi • Tổng {summary.totalPoints} điểm • Kênh:{' '}
+                        {summary.method === 'apps_script' ? 'Apps Script' : 'Google Forms REST API'}
+                      </p>
+                    </div>
+                    {summary.verification?.verified ? (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold">
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        <span>
+                          Đã đối soát: {summary.verification.actualQuestionCount ?? summary.questionCount} câu trên Google Form
+                          {summary.verification.actualIsQuiz ? ' (Quiz bật)' : ''}
+                        </span>
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-xs font-semibold">
+                        <AlertTriangle className="h-3.5 w-3.5" />
+                        <span>{summary.verification?.warning || 'Chưa thể đối soát tự động'}</span>
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Action Links */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                    <div className="flex items-center gap-1.5">
+                      <a
+                        href={summary.formEditUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="flex-1 min-h-[40px] px-3 py-2 rounded-xl bg-[#0F766E] hover:bg-[#0D5E58] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" />
+                        <span>Mở trang chỉnh sửa</span>
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() => handleCopy(`edit_${summary.formId}`, summary.formEditUrl)}
+                        className="w-10 h-10 rounded-xl border border-slate-200 hover:bg-slate-50 inline-flex items-center justify-center text-slate-600 cursor-pointer"
+                        title="Sao chép link chỉnh sửa"
+                      >
+                        {copiedKey === `edit_${summary.formId}` ? (
+                          <Check className="h-4 w-4 text-emerald-600" />
+                        ) : (
+                          <Copy className="h-4 w-4" />
+                        )}
+                      </button>
+                    </div>
+
+                    <div className="flex items-center gap-1.5">
+                      <a
+                        href={summary.formResponseUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="flex-1 min-h-[40px] px-3 py-2 rounded-xl bg-[#101B2D] hover:bg-[#172B3A] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" />
+                        <span>Link làm bài</span>
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() => handleCopy(`resp_${summary.formId}`, summary.formResponseUrl)}
+                        className="w-10 h-10 rounded-xl border border-slate-200 hover:bg-slate-50 inline-flex items-center justify-center text-slate-600 cursor-pointer"
+                        title="Sao chép link làm bài"
+                      >
+                        {copiedKey === `resp_${summary.formId}` ? (
+                          <Check className="h-4 w-4 text-emerald-600" />
+                        ) : (
+                          <Copy className="h-4 w-4" />
+                        )}
+                      </button>
+                    </div>
+
+                    {summary.sheetUrl && (
+                      <div className="flex items-center gap-1.5">
+                        <a
+                          href={summary.sheetUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="flex-1 min-h-[40px] px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5"
+                        >
+                          <FileSpreadsheet className="h-3.5 w-3.5" />
+                          <span>Mở Google Sheet</span>
+                        </a>
+                        <button
+                          type="button"
+                          onClick={() => handleCopy(`sheet_${summary.formId}`, summary.sheetUrl!)}
+                          className="w-10 h-10 rounded-xl border border-slate-200 hover:bg-slate-50 inline-flex items-center justify-center text-slate-600 cursor-pointer"
+                          title="Sao chép link Google Sheet"
+                        >
+                          {copiedKey === `sheet_${summary.formId}` ? (
+                            <Check className="h-4 w-4 text-emerald-600" />
+                          ) : (
+                            <Copy className="h-4 w-4" />
+                          )}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  {summary.notes && summary.notes.length > 0 && (
+                    <div className="bg-blue-50 border border-blue-200 rounded-xl p-3 text-xs text-blue-900 space-y-1">
+                      {summary.notes.map((n, i) => (
+                        <p key={i}>• {n}</p>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={handleResetAll}
+                className="min-h-[44px] px-6 py-2.5 rounded-xl bg-[#0F766E] hover:bg-[#0D5E58] text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-2 cursor-pointer"
+              >
+                <Plus className="h-4 w-4" />
+                <span>Chuyển đổi tài liệu khác</span>
               </button>
             </div>
           </motion.div>
@@ -1841,4 +2742,6 @@ export default function WordToFormCreator({
       </AnimatePresence>
     </div>
   );
-}
+};
+
+export default WordToFormCreator;

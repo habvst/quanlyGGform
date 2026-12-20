@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="medform-bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#149188" />
+      <stop offset="55%" stop-color="#0F766E" />
+      <stop offset="100%" stop-color="#0B5550" />
+    </linearGradient>
+    <linearGradient id="medform-shine" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.16" />
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0" />
+    </linearGradient>
+  </defs>
+  <rect x="0" y="0" width="512" height="512" rx="112" fill="url(#medform-bg)" />
+  <rect x="0" y="0" width="512" height="256" rx="112" fill="url(#medform-shine)" />
+  <rect x="18" y="18" width="476" height="476" rx="96" fill="none" stroke="#5EEAD4" stroke-opacity="0.28" stroke-width="6" />
+  <g fill="none" stroke="#FFFFFF" stroke-width="34" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M96 266 H162 L208 142 L286 376 L342 222 L370 266 H416" />
+  </g>
+  <circle cx="416" cy="266" r="14" fill="#5EEAD4" />
+</svg>

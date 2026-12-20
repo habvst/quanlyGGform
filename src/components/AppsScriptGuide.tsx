@@ -488,73 +488,100 @@ function doPost(e) {
         DriveApp.getRootFolder().removeFile(formFile);
       } catch (ex) {}
       
-      // 5. Thêm tất cả câu hỏi bóc tách vào Form
+      // 5. Thêm tất cả câu hỏi & phần (Section) bóc tách vào Form
       const questions = params.questions || [];
-      var hasQuiz = false;
-      for (var i = 0; i < questions.length; i++) {
-        if (questions[i].points && questions[i].points > 0) {
-          hasQuiz = true;
-          break;
+      var hasQuiz = params.isQuiz === true;
+      if (!hasQuiz) {
+        for (var i = 0; i < questions.length; i++) {
+          if (questions[i].points && questions[i].points > 0) {
+            hasQuiz = true;
+            break;
+          }
         }
       }
       if (hasQuiz) {
         form.setIsQuiz(true);
       }
+      if (params.shuffleQuestions === true) {
+        form.setShuffleQuestions(true);
+      }
+      if (params.collectEmail === true) {
+        form.setCollectEmail(true);
+      }
 
       for (var i = 0; i < questions.length; i++) {
         var q = questions[i];
+        var correctList = Array.isArray(q.correctAnswers) && q.correctAnswers.length > 0
+          ? q.correctAnswers
+          : (q.correctAnswer ? [q.correctAnswer] : []);
         var item;
-        if (q.type === "MULTIPLE_CHOICE") {
+        if (q.type === "SECTION" || q.isSectionHeader) {
+          item = form.addPageBreakItem();
+          item.setTitle(q.title || "Phần mới");
+          if (q.description) {
+            item.setHelpText(q.description);
+          }
+        } else if (q.type === "MULTIPLE_CHOICE") {
           item = form.addMultipleChoiceItem();
           item.setTitle(q.title);
           if (q.options && q.options.length > 0) {
-            item.setChoices(q.options.map(function(opt) { 
-              var isCorrect = (q.correctAnswer === opt);
-              return item.createChoice(opt, isCorrect); 
+            item.setChoices(q.options.map(function(opt) {
+              var isCorrect = correctList.indexOf(opt) !== -1;
+              return item.createChoice(opt, isCorrect);
             }));
           }
           item.setRequired(q.required === true);
-          if (q.points && q.points > 0) {
+          if (hasQuiz && q.points !== undefined && q.points >= 0) {
             item.setPoints(q.points);
+          }
+          if (hasQuiz && q.explanation) {
+            var fbMc = FormApp.createFeedback().setText(q.explanation).build();
+            item.setFeedbackForCorrect(fbMc);
+            item.setFeedbackForIncorrect(fbMc);
           }
         } else if (q.type === "CHECKBOX") {
           item = form.addCheckboxItem();
           item.setTitle(q.title);
           if (q.options && q.options.length > 0) {
-            item.setChoices(q.options.map(function(opt) { 
-              var isCorrect = (q.correctAnswer === opt);
-              return item.createChoice(opt, isCorrect); 
+            item.setChoices(q.options.map(function(opt) {
+              var isCorrect = correctList.indexOf(opt) !== -1;
+              return item.createChoice(opt, isCorrect);
             }));
           }
           item.setRequired(q.required === true);
-          if (q.points && q.points > 0) {
+          if (hasQuiz && q.points !== undefined && q.points >= 0) {
             item.setPoints(q.points);
+          }
+          if (hasQuiz && q.explanation) {
+            var fbCb = FormApp.createFeedback().setText(q.explanation).build();
+            item.setFeedbackForCorrect(fbCb);
+            item.setFeedbackForIncorrect(fbCb);
           }
         } else if (q.type === "DROP_DOWN") {
           item = form.addListItem();
           item.setTitle(q.title);
           if (q.options && q.options.length > 0) {
-            item.setChoices(q.options.map(function(opt) { 
-              var isCorrect = (q.correctAnswer === opt);
-              return item.createChoice(opt, isCorrect); 
+            item.setChoices(q.options.map(function(opt) {
+              var isCorrect = correctList.indexOf(opt) !== -1;
+              return item.createChoice(opt, isCorrect);
             }));
           }
           item.setRequired(q.required === true);
-          if (q.points && q.points > 0) {
+          if (hasQuiz && q.points !== undefined && q.points >= 0) {
             item.setPoints(q.points);
           }
         } else if (q.type === "PARAGRAPH") {
           item = form.addParagraphTextItem();
           item.setTitle(q.title);
           item.setRequired(q.required === true);
-          if (q.points && q.points > 0) {
+          if (hasQuiz && q.points && q.points > 0) {
             item.setPoints(q.points);
           }
         } else {
           item = form.addTextItem();
           item.setTitle(q.title);
           item.setRequired(q.required === true);
-          if (q.points && q.points > 0) {
+          if (hasQuiz && q.points && q.points > 0) {
             item.setPoints(q.points);
           }
         }

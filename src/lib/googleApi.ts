@@ -4,6 +4,7 @@
  */
 
 import { DriveFolder, GoogleFormInfo, FormConfigSettings, FormResponseData, FormPermission } from '../types';
+import { CollectedFormDataset, HospitalDataset } from './hospitalAnalyticsTypes';
 
 const DRIVE_API_URL = 'https://www.googleapis.com/drive/v3';
 const SHEETS_API_URL = 'https://sheets.googleapis.com/v4/spreadsheets';
@@ -367,110 +368,195 @@ export const getLinkedSheetData = async (
   token: string,
   spreadsheetId: string,
   formTitle?: string,
-  range = 'Form Responses 1!A1:Z500' // Google Form default sheet page name
+  range?: string
 ): Promise<{ headers: string[]; rows: string[][]; sheetTitle: string }> => {
   if (!spreadsheetId || spreadsheetId === 'undefined' || spreadsheetId === 'null') {
     throw new Error('Mã ID trang tính không hợp lệ hoặc rỗng. Hãy kiểm tra liên kết của biểu mẫu.');
   }
 
-  // First, check spreadsheet sheets/pages name list to target the matching tab
-  let targetRange = range;
-  try {
-    const metaUrl = `${SHEETS_API_URL}/${spreadsheetId}?fields=sheets(properties(title))`;
-    const metaRes = await fetch(metaUrl, { headers: getHeaders(token) });
-    if (metaRes.ok) {
-      const metaData = await metaRes.json();
-      let bestSheetTitle = metaData.sheets?.[0]?.properties?.title;
+  let bestSheetTitle = '';
+  let maxColCount = 60;
+  let maxRowCount = 5000;
+  let availableTabs: Array<{ title: string; colCount: number; rowCount: number }> = [];
 
-      if (formTitle && metaData.sheets && metaData.sheets.length > 0) {
-        const normalizeStr = (str: string) => {
-          if (!str) return '';
-          return str
+  // Step 1: Fetch spreadsheet metadata to discover exact tab names and grid dimensions
+  const metaUrl = `${SHEETS_API_URL}/${spreadsheetId}?fields=sheets(properties(title,gridProperties(rowCount,columnCount)))`;
+  let metaRes: Response;
+  try {
+    metaRes = await fetchWithRetry(metaUrl, { headers: getHeaders(token) });
+  } catch (metaErr: any) {
+    if (metaErr?.message === 'Failed to fetch') {
+      throw new Error('Không thể kết nối đến máy chủ Google Sheets (mất mạng hoặc bị chặn). Vui lòng kiểm tra kết nối Internet.');
+    }
+    throw metaErr;
+  }
+
+  if (metaRes.status === 401) {
+    throw new Error('TOKEN_EXPIRED: Phiên xác thực Google đã hết hạn. Vui lòng đăng nhập lại.');
+  }
+  if (metaRes.status === 403) {
+    throw new Error('Bạn không có quyền truy cập tệp Google Sheets liên kết (HTTP 403). Vui lòng kiểm tra quyền chia sẻ của trang tính.');
+  }
+  if (metaRes.status === 404) {
+    throw new Error('Không tìm thấy tệp Google Sheets liên kết (HTTP 404). Tệp có thể đã bị xóa hoặc chuyển vị trí.');
+  }
+
+  if (metaRes.ok) {
+    const metaData = await metaRes.json();
+    const sheets: any[] = Array.isArray(metaData.sheets) ? metaData.sheets : [];
+    availableTabs = sheets
+      .filter((s: any) => s?.properties?.title)
+      .map((s: any) => ({
+        title: String(s.properties.title),
+        colCount: Math.min(200, Math.max(26, Number(s?.properties?.gridProperties?.columnCount) || 60)),
+        rowCount: Math.min(50000, Math.max(500, Number(s?.properties?.gridProperties?.rowCount) || 5000)),
+      }));
+
+    if (sheets.length > 0) {
+      let matchedSheet: any = sheets[0];
+
+      if (formTitle) {
+        const normalizeStr = (str: string) =>
+          (str || '')
             .toLowerCase()
             .normalize('NFD')
-            .replace(/[\u0300-\u036f]/g, '') // strip Vietnamese accents
-            .replace(/[^a-z0-9]/g, ''); // alphanumeric only
-        };
+            .replace(/[\u0300-\u036f]/g, '')
+            .replace(/đ/g, 'd')
+            .replace(/[^a-z0-9]/g, '');
 
         const normForm = normalizeStr(formTitle);
 
-        // 1. Try exact normalized match
-        let matchedSheet = metaData.sheets.find((sheet: any) => {
-          const title = sheet.properties?.title || '';
-          return normalizeStr(title) === normForm;
-        });
-
-        // 2. Try substring match (e.g. Sheet title contains Form title or vice-versa)
-        if (!matchedSheet) {
-          matchedSheet = metaData.sheets.find((sheet: any) => {
-            const title = sheet.properties?.title || '';
-            const normSheet = normalizeStr(title);
-            return normSheet.includes(normForm) || normForm.includes(normSheet);
+        // 1. Exact normalized match
+        matchedSheet =
+          sheets.find((sheet: any) => normalizeStr(sheet.properties?.title || '') === normForm) ||
+          // 2. Substring match
+          sheets.find((sheet: any) => {
+            const normSheet = normalizeStr(sheet.properties?.title || '');
+            return normSheet && normForm && (normSheet.includes(normForm) || normForm.includes(normSheet));
           });
-        }
 
-        // 3. Try stripped matching (remove common prefixes/suffixes)
+        // 3. Stripped prefix match
         if (!matchedSheet) {
-          const cleanForm = formTitle.toLowerCase()
+          const cleanForm = formTitle
+            .toLowerCase()
             .replace('quy trình kỹ thuật', '')
             .replace('quy trình', '')
             .replace('đánh giá', '')
             .trim();
           if (cleanForm.length > 2) {
             const normCleanForm = normalizeStr(cleanForm);
-            matchedSheet = metaData.sheets.find((sheet: any) => {
-              const title = sheet.properties?.title || '';
-              const normSheet = normalizeStr(title);
-              return normSheet.includes(normCleanForm) || normCleanForm.includes(normSheet);
+            matchedSheet = sheets.find((sheet: any) => {
+              const normSheet = normalizeStr(sheet.properties?.title || '');
+              return normSheet && normCleanForm && (normSheet.includes(normCleanForm) || normCleanForm.includes(normSheet));
             });
           }
         }
 
-        if (matchedSheet) {
-          bestSheetTitle = matchedSheet.properties.title;
+        // 4. Prefer standard Google Form response tabs before blindly picking tab 0
+        if (!matchedSheet) {
+          matchedSheet =
+            sheets.find((sheet: any) => {
+              const nt = normalizeStr(sheet.properties?.title || '');
+              return nt.includes('formresponses') || nt.includes('cautraloibieumau') || nt.includes('phanhoi');
+            }) || sheets[0];
         }
       }
 
-      if (bestSheetTitle) {
-        targetRange = `'${bestSheetTitle}'!A1:Z500`;
-      }
-    } else {
-      console.warn(`Lỗi khi lấy thông tin danh sách tệp Google Sheets (Mã lỗi: ${metaRes.status}). Sẽ sử dụng tab mặc định.`);
+      bestSheetTitle = matchedSheet?.properties?.title || '';
+      maxColCount = Math.min(200, Math.max(26, Number(matchedSheet?.properties?.gridProperties?.columnCount) || 60));
+      maxRowCount = Math.min(50000, Math.max(500, Number(matchedSheet?.properties?.gridProperties?.rowCount) || 5000));
     }
-  } catch (e: any) {
-    console.warn('Lỗi khi lấy cấu trúc các tab của trang tính:', e?.message || e);
+  } else {
+    console.warn(`Lỗi lấy metadata Google Sheets (HTTP ${metaRes.status}). Sẽ thử đọc phạm vi mặc định.`);
   }
 
-  const url = `${SHEETS_API_URL}/${spreadsheetId}/values/${encodeURIComponent(targetRange)}`;
-  try {
-    const res = await fetch(url, { headers: getHeaders(token) });
-    if (!res.ok) {
+  const colToLetter = (n: number): string => {
+    let s = '';
+    let num = n;
+    while (num > 0) {
+      const mod = (num - 1) % 26;
+      s = String.fromCharCode(65 + mod) + s;
+      num = Math.floor((num - 1) / 26);
+    }
+    return s || 'Z';
+  };
+
+  // Build candidate ranges: caller explicit range, matched tab (escaped single quotes), then fallback tab names
+  const escapeTab = (name: string) => `'${name.replace(/'/g, "''")}'`;
+  const endCol = colToLetter(maxColCount);
+  const candidateRanges: Array<{ rangeStr: string; title: string }> = [];
+
+  if (range) {
+    candidateRanges.push({
+      rangeStr: range,
+      title: range.split('!')[0].replace(/^'|'$/g, '').replace(/''/g, "'"),
+    });
+  } else if (bestSheetTitle) {
+    candidateRanges.push({
+      rangeStr: `${escapeTab(bestSheetTitle)}!A1:${endCol}${maxRowCount}`,
+      title: bestSheetTitle,
+    });
+    // Also try first tab if matched tab differed, using its own exact grid bounds
+    const firstTab = availableTabs[0];
+    if (firstTab && firstTab.title !== bestSheetTitle) {
+      candidateRanges.push({
+        rangeStr: `${escapeTab(firstTab.title)}!A1:${colToLetter(firstTab.colCount)}${firstTab.rowCount}`,
+        title: firstTab.title,
+      });
+    }
+  } else {
+    candidateRanges.push({ rangeStr: `'Form Responses 1'!A1:Z5000`, title: 'Form Responses 1' });
+    candidateRanges.push({ rangeStr: `'Câu trả lời biểu mẫu 1'!A1:Z5000`, title: 'Câu trả lời biểu mẫu 1' });
+  }
+
+  let lastError: Error | null = null;
+  for (const cand of candidateRanges) {
+    const url = `${SHEETS_API_URL}/${spreadsheetId}/values/${encodeURIComponent(cand.rangeStr)}?valueRenderOption=FORMATTED_VALUE`;
+    try {
+      const res = await fetchWithRetry(url, { headers: getHeaders(token) });
+      if (res.status === 401) {
+        throw new Error('TOKEN_EXPIRED: Phiên xác thực Google đã hết hạn. Vui lòng đăng nhập lại.');
+      }
       if (res.status === 403) {
-        throw new Error('Bạn không có quyền truy cập trang tính chứa câu trả lời. Vui lòng kiểm tra lại liên kết hoặc quyền chia sẻ của tệp Google Sheets tương ứng.');
+        throw new Error('Bạn không có quyền truy cập trang tính chứa câu trả lời (HTTP 403). Vui lòng kiểm tra quyền chia sẻ của tệp Google Sheets.');
       }
-      throw new Error(`Thất bại khi liên kết đọc dữ liệu trang tính Google Sheets (Mã lỗi từ máy chủ: ${res.status}).`);
-    }
-    const data = await res.json();
-    const values: string[][] = data.values || [];
+      if (res.status === 404) {
+        throw new Error('Không tìm thấy tệp Google Sheets liên kết (HTTP 404).');
+      }
+      if (!res.ok) {
+        lastError = new Error(`Không thể đọc dữ liệu tab "${cand.title}" trong Google Sheets (HTTP ${res.status}).`);
+        continue;
+      }
+      const data = await res.json();
+      const values: string[][] = Array.isArray(data.values) ? data.values : [];
 
-    if (values.length === 0) {
-      return { headers: [], rows: [], sheetTitle: targetRange.split('!')[0].replace(/'/g, '') };
-    }
+      if (values.length === 0) {
+        return { headers: [], rows: [], sheetTitle: cand.title };
+      }
 
-    const headers = values[0];
-    const rows = values.slice(1);
+      const headers = (values[0] || []).map((h) => String(h ?? ''));
+      const rows = values
+        .slice(1)
+        .map((r) => (Array.isArray(r) ? r.map((c) => String(c ?? '')) : []))
+        .filter((r) => r.some((cell) => cell.trim().length > 0));
 
-    return {
-      headers,
-      rows,
-      sheetTitle: targetRange.split('!')[0].replace(/'/g, ''),
-    };
-  } catch (err: any) {
-    if (err.message === 'Failed to fetch') {
-      throw new Error('Không thể kết nối đến máy chủ Google Sheets (Failed to fetch). Vui lòng kiểm tra lại trạng thái mạng Internet hoặc quyền chia sẻ công khai của tệp trang tính liên kết.');
+      return {
+        headers,
+        rows,
+        sheetTitle: cand.title,
+      };
+    } catch (err: any) {
+      if (err?.message?.includes('TOKEN_EXPIRED') || err?.message?.includes('HTTP 403') || err?.message?.includes('HTTP 404')) {
+        throw err;
+      }
+      if (err?.message === 'Failed to fetch') {
+        throw new Error('Không thể kết nối đến máy chủ Google Sheets (Failed to fetch). Vui lòng kiểm tra kết nối mạng.');
+      }
+      lastError = err instanceof Error ? err : new Error(String(err));
     }
-    throw err;
   }
+
+  throw lastError || new Error('Không thể đọc dữ liệu từ tệp Google Sheets liên kết.');
 };
 
 // 6. Delete a specific response row in Google Sheets
@@ -1071,48 +1157,90 @@ export const createFormREST = async (
   };
 };
 
-// 14. Add Questions to Form via Forms REST API BatchUpdate
+// 14. Add Questions (and optional Sections, Quiz grading, Checkboxes multi-answer, Feedback, Shuffle Options) via Forms REST API BatchUpdate
+export interface FormQuestionRESTInput {
+  title: string;
+  type: string;
+  options?: string[];
+  required: boolean;
+  points?: number;
+  correctAnswer?: string;
+  correctAnswers?: string[];
+  explanation?: string;
+  isSectionHeader?: boolean;
+  description?: string;
+}
+
+export interface AddQuestionsRESTOptions {
+  isQuiz?: boolean;
+  shuffleOptions?: boolean;
+  collectEmail?: boolean;
+}
+
 export const addQuestionsREST = async (
   token: string,
   formId: string,
-  questions: { title: string; type: string; options?: string[]; required: boolean; points?: number; correctAnswer?: string }[],
-  description?: string
+  questions: FormQuestionRESTInput[],
+  description?: string,
+  options?: AddQuestionsRESTOptions
 ): Promise<boolean> => {
   if (questions.length === 0 && !description) return true;
   const url = `${FORMS_API_URL}/forms/${formId}:batchUpdate`;
-  
+
   const requests: any[] = [];
-  
+
   if (description) {
     requests.push({
       updateFormInfo: {
         info: {
-          description: description
+          description: description,
         },
-        updateMask: "description"
-      }
+        updateMask: 'description',
+      },
     });
   }
 
-  const hasQuiz = questions.some(q => q.points !== undefined && q.points > 0);
-  
+  const hasQuiz =
+    options?.isQuiz === true || questions.some((q) => !q.isSectionHeader && q.points !== undefined && q.points > 0);
+
   if (hasQuiz) {
     requests.push({
       updateSettings: {
         settings: {
           quizSettings: {
-            isQuiz: true
-          }
+            isQuiz: true,
+          },
         },
-        updateMask: "quizSettings.isQuiz"
-      }
+        updateMask: 'quizSettings.isQuiz',
+      },
     });
   }
 
   questions.forEach((q, index) => {
+    // Support Google Form Sections (pageBreakItem)
+    if (q.isSectionHeader || q.type === 'SECTION') {
+      const cleanSectionTitle = (q.title || `Phần ${index + 1}`).replace(/[\r\n]+/g, ' ').trim();
+      const sectionItem: any = {
+        title: cleanSectionTitle,
+        pageBreakItem: {},
+      };
+      if (q.description && q.description.trim()) {
+        sectionItem.description = q.description.trim();
+      }
+      requests.push({
+        createItem: {
+          item: sectionItem,
+          location: {
+            index,
+          },
+        },
+      });
+      return;
+    }
+
     const isChoice = q.type === 'MULTIPLE_CHOICE' || q.type === 'CHECKBOX' || q.type === 'DROP_DOWN';
     const cleanQTitle = (q.title || `Câu hỏi ${index + 1}`).replace(/[\r\n]+/g, ' ').trim() || `Câu hỏi ${index + 1}`;
-    
+
     const questionItem: any = {
       required: q.required,
     };
@@ -1125,7 +1253,7 @@ export const addQuestionsREST = async (
       if (q.type === 'DROP_DOWN') apiType = 'DROP_DOWN';
 
       const cleanedOpts = (q.options || [])
-        .map(opt => (opt || '').replace(/[\r\n]+/g, ' ').trim())
+        .map((opt) => (opt || '').replace(/[\r\n]+/g, ' ').trim())
         .filter(Boolean);
       uniqueOptions = Array.from(new Set(cleanedOpts));
       if (uniqueOptions.length === 0) {
@@ -1134,7 +1262,8 @@ export const addQuestionsREST = async (
 
       questionItem.choiceQuestion = {
         type: apiType,
-        options: uniqueOptions.map(opt => ({ value: opt })),
+        options: uniqueOptions.map((opt) => ({ value: opt })),
+        ...(options?.shuffleOptions && q.type !== 'DROP_DOWN' ? { shuffle: true } : {}),
       };
     } else {
       questionItem.textQuestion = {
@@ -1142,24 +1271,47 @@ export const addQuestionsREST = async (
       };
     }
 
-    if (q.points !== undefined && q.points > 0) {
-      questionItem.grading = {
-        pointValue: Math.max(1, Math.round(q.points)),
+    const hasGradingPoints = q.points !== undefined && q.points > 0;
+    const rawCorrectList =
+      Array.isArray(q.correctAnswers) && q.correctAnswers.length > 0
+        ? q.correctAnswers
+        : q.correctAnswer
+        ? [q.correctAnswer]
+        : [];
+    const cleanedCorrects = Array.from(
+      new Set(rawCorrectList.map((c) => (c || '').replace(/[\r\n]+/g, ' ').trim()).filter(Boolean))
+    );
+
+    if (hasQuiz && (hasGradingPoints || cleanedCorrects.length > 0 || q.explanation)) {
+      const grading: any = {
+        pointValue: hasGradingPoints ? Math.max(0, Math.round(q.points!)) : 0,
       };
-      const cleanCorrect = (q.correctAnswer || '').replace(/[\r\n]+/g, ' ').trim();
-      if (cleanCorrect) {
+
+      if (cleanedCorrects.length > 0) {
         if (isChoice) {
-          if (uniqueOptions.includes(cleanCorrect)) {
-            questionItem.grading.correctAnswers = {
-              answers: [{ value: cleanCorrect }]
+          const validMatches = cleanedCorrects.filter((c) => uniqueOptions.includes(c));
+          if (validMatches.length > 0) {
+            grading.correctAnswers = {
+              answers: (q.type === 'CHECKBOX' ? validMatches : [validMatches[0]]).map((value) => ({ value })),
             };
           }
         } else if (q.type !== 'PARAGRAPH') {
-          questionItem.grading.correctAnswers = {
-            answers: [{ value: cleanCorrect }]
+          grading.correctAnswers = {
+            answers: [{ value: cleanedCorrects[0] }],
           };
         }
       }
+
+      if (q.explanation && q.explanation.trim()) {
+        if (isChoice) {
+          grading.whenRight = { text: q.explanation.trim() };
+          grading.whenWrong = { text: q.explanation.trim() };
+        } else {
+          grading.generalFeedback = { text: q.explanation.trim() };
+        }
+      }
+
+      questionItem.grading = grading;
     }
 
     requests.push({
@@ -1171,7 +1323,7 @@ export const addQuestionsREST = async (
           },
         },
         location: {
-          index: index,
+          index,
         },
       },
     });
@@ -1187,7 +1339,72 @@ export const addQuestionsREST = async (
     const errText = await res.text();
     throw new Error(`error_add_questions_${res.status}: ${errText}`);
   }
+
+  // Optional best-effort email collection setting (some personal accounts/APIs reject emailCollectionType)
+  if (options?.collectEmail) {
+    try {
+      await fetch(url, {
+        method: 'POST',
+        headers: getHeaders(token),
+        body: JSON.stringify({
+          requests: [
+            {
+              updateSettings: {
+                settings: {
+                  emailCollectionType: 'RESPONDER_INPUT',
+                },
+                updateMask: 'emailCollectionType',
+              },
+            },
+          ],
+        }),
+      });
+    } catch {
+      // Non-fatal: caller displays note to verify email collection setting if needed
+    }
+  }
+
   return true;
+};
+
+// 14b. Verify a newly created Google Form directly from Google Forms v1 API
+export const verifyCreatedFormREST = async (
+  token: string,
+  formId: string
+): Promise<{
+  verified: boolean;
+  actualQuestionCount?: number;
+  actualIsQuiz?: boolean;
+  responderUri?: string;
+  warning?: string;
+}> => {
+  try {
+    const res = await fetch(`${FORMS_API_URL}/forms/${formId}`, {
+      headers: getHeaders(token),
+      cache: 'no-store',
+    });
+    if (!res.ok) {
+      return {
+        verified: false,
+        warning: `Không thể đọc lại biểu mẫu để đối soát (HTTP ${res.status}).`,
+      };
+    }
+    const data = await res.json();
+    const items: any[] = Array.isArray(data.items) ? data.items : [];
+    const actualQuestionCount = items.filter((it) => Boolean(it.questionItem)).length;
+    const actualIsQuiz = Boolean(data.settings?.quizSettings?.isQuiz);
+    return {
+      verified: true,
+      actualQuestionCount,
+      actualIsQuiz,
+      responderUri: data.responderUri,
+    };
+  } catch (err: any) {
+    return {
+      verified: false,
+      warning: err?.message || 'Lỗi kết nối khi kiểm tra lại biểu mẫu sau khi tạo.',
+    };
+  }
 };
 
 // 15. Create Google Spreadsheet via Drive REST API
@@ -1243,5 +1460,481 @@ export const moveFileToFolder = async (
   }
 };
 
+// =========================================================================
+// HOSPITAL QUALITY ANALYTICS — LARGE-SCALE PAGINATED DATA COLLECTORS
+// =========================================================================
 
+async function fetchWithRetry(
+  url: string,
+  init: RequestInit,
+  maxRetries = 2
+): Promise<Response> {
+  let lastErr: any;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      const res = await fetch(url, init);
+      if (
+        (res.status === 429 || res.status === 500 || res.status === 502 || res.status === 503 || res.status === 504) &&
+        attempt < maxRetries
+      ) {
+        await new Promise((r) => setTimeout(r, 700 * Math.pow(2, attempt)));
+        continue;
+      }
+      return res;
+    } catch (err) {
+      lastErr = err;
+      if (attempt < maxRetries) {
+        await new Promise((r) => setTimeout(r, 700 * Math.pow(2, attempt)));
+        continue;
+      }
+    }
+  }
+  throw lastErr || new Error('Lỗi kết nối mạng tới Google API.');
+}
 
+/**
+ * Fetch ALL responses of a Google Form across all pages using nextPageToken.
+ */
+export const getFormResponsesAll = async (
+  token: string,
+  formId: string,
+  maxPages = 100
+): Promise<{
+  responses: Array<{
+    responseId: string;
+    createTime: string;
+    lastSubmittedTime?: string;
+    respondentEmail: string;
+    totalScore?: number;
+    answers: Record<string, string>;
+  }>;
+  error?: string;
+}> => {
+  const results: Array<{
+    responseId: string;
+    createTime: string;
+    lastSubmittedTime?: string;
+    respondentEmail: string;
+    totalScore?: number;
+    answers: Record<string, string>;
+  }> = [];
+  let pageToken = '';
+  let page = 0;
+
+  try {
+    do {
+      let url = `${FORMS_API_URL}/forms/${formId}/responses?pageSize=100`;
+      if (pageToken) {
+        url += `&pageToken=${encodeURIComponent(pageToken)}`;
+      }
+      const res = await fetchWithRetry(url, { headers: getHeaders(token) });
+      if (res.status === 401) {
+        return {
+          responses: results,
+          error: 'TOKEN_EXPIRED: Phiên xác thực Google đã hết hạn. Vui lòng đăng nhập lại.',
+        };
+      }
+      if (res.status === 404 || res.status === 403) {
+        return { responses: results };
+      }
+      if (!res.ok) {
+        return {
+          responses: results,
+          error: `Không thể đọc phản hồi Forms API (HTTP ${res.status}).`,
+        };
+      }
+
+      const data = await res.json();
+      const rawResponses: any[] = Array.isArray(data.responses) ? data.responses : [];
+      for (const r of rawResponses) {
+        const answers: Record<string, string> = {};
+        if (r.answers && typeof r.answers === 'object') {
+          Object.keys(r.answers).forEach((qId) => {
+            const textAnsList = r.answers[qId]?.textAnswers?.answers || [];
+            answers[qId] = textAnsList.map((a: any) => String(a.value ?? '')).join(', ');
+          });
+        }
+        results.push({
+          responseId: String(r.responseId || ''),
+          createTime: String(r.createTime || r.lastSubmittedTime || ''),
+          lastSubmittedTime: r.lastSubmittedTime ? String(r.lastSubmittedTime) : undefined,
+          respondentEmail: r.respondentEmail ? String(r.respondentEmail) : '',
+          totalScore: typeof r.totalScore === 'number' ? r.totalScore : undefined,
+          answers,
+        });
+      }
+
+      pageToken = data.nextPageToken || '';
+      page += 1;
+    } while (pageToken && page < maxPages);
+
+    return { responses: results };
+  } catch (err: any) {
+    return {
+      responses: results,
+      error: err?.message || 'Lỗi khi tải phản hồi từ Google Forms API.',
+    };
+  }
+};
+
+/**
+ * Read ALL rows & columns from the matching tab of a linked Google Sheet (beyond Z500).
+ */
+export const getLinkedSheetDataFull = async (
+  token: string,
+  spreadsheetId: string,
+  formTitle?: string
+): Promise<{ headers: string[]; rows: string[][]; sheetTitle: string }> => {
+  if (!spreadsheetId || spreadsheetId === 'undefined' || spreadsheetId === 'null') {
+    throw new Error('Mã ID Google Sheet không hợp lệ.');
+  }
+
+  let bestSheetTitle = 'Form Responses 1';
+  let colCount = 60;
+  let rowCount = 10000;
+
+  const metaUrl = `${SHEETS_API_URL}/${spreadsheetId}?fields=sheets(properties(title,gridProperties(rowCount,columnCount)))`;
+  const metaRes = await fetchWithRetry(metaUrl, { headers: getHeaders(token) });
+  if (metaRes.status === 401) {
+    throw new Error('TOKEN_EXPIRED: Phiên xác thực Google đã hết hạn. Vui lòng đăng nhập lại.');
+  }
+  if (metaRes.ok) {
+    const metaData = await metaRes.json();
+    const sheets: any[] = Array.isArray(metaData.sheets) ? metaData.sheets : [];
+    if (sheets.length > 0) {
+      let matchedSheet = sheets[0];
+      if (formTitle) {
+        const norm = (s: string) =>
+          (s || '')
+            .toLowerCase()
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .replace(/[^a-z0-9]/g, '');
+        const normForm = norm(formTitle);
+        matchedSheet =
+          sheets.find((sh) => norm(sh.properties?.title || '') === normForm) ||
+          sheets.find((sh) => {
+            const ns = norm(sh.properties?.title || '');
+            return ns && normForm && (ns.includes(normForm) || normForm.includes(ns));
+          }) ||
+          sheets[0];
+      }
+      bestSheetTitle = matchedSheet?.properties?.title || bestSheetTitle;
+      colCount = Math.min(200, Math.max(26, Number(matchedSheet?.properties?.gridProperties?.columnCount) || 60));
+      rowCount = Math.min(50000, Math.max(1000, Number(matchedSheet?.properties?.gridProperties?.rowCount) || 10000));
+    }
+  }
+
+  const colToLetter = (n: number): string => {
+    let s = '';
+    let num = n;
+    while (num > 0) {
+      const mod = (num - 1) % 26;
+      s = String.fromCharCode(65 + mod) + s;
+      num = Math.floor((num - 1) / 26);
+    }
+    return s || 'Z';
+  };
+
+  const escapedTitle = bestSheetTitle.replace(/'/g, "''");
+  const endCol = colToLetter(colCount);
+  const fullRange = `'${escapedTitle}'!A1:${endCol}${rowCount}`;
+  const url = `${SHEETS_API_URL}/${spreadsheetId}/values/${encodeURIComponent(fullRange)}?valueRenderOption=FORMATTED_VALUE`;
+  const res = await fetchWithRetry(url, { headers: getHeaders(token) });
+  if (res.status === 401) {
+    throw new Error('TOKEN_EXPIRED: Phiên xác thực Google đã hết hạn. Vui lòng đăng nhập lại.');
+  }
+  if (!res.ok) {
+    throw new Error(`Không thể đọc dữ liệu Google Sheets (HTTP ${res.status}).`);
+  }
+  const data = await res.json();
+  const values: string[][] = Array.isArray(data.values) ? data.values : [];
+  if (values.length === 0) {
+    return { headers: [], rows: [], sheetTitle: bestSheetTitle };
+  }
+  return {
+    headers: (values[0] || []).map((h) => String(h ?? '')),
+    rows: values.slice(1).map((r) => (Array.isArray(r) ? r.map((c) => String(c ?? '')) : [])),
+    sheetTitle: bestSheetTitle,
+  };
+};
+
+/**
+ * Scan a Drive folder (and optional subfolders) and collect ALL Google Forms
+ * with full paginated responses for Hospital Quality Analytics.
+ */
+export const collectHospitalFormsDataset = async (
+  token: string,
+  folderId: string,
+  folderName: string,
+  options?: {
+    includeSubfolders?: boolean;
+    knownFolders?: DriveFolder[];
+    fallbackForms?: Array<{ id: string; title: string; linkedSheetId?: string | null; folderPath?: string }>;
+    concurrency?: number;
+    onProgress?: (progress: {
+      completed: number;
+      total: number;
+      inProgress: number;
+      currentTitle: string;
+      totalFoundResponses: number;
+      duplicateRemoved: number;
+      errorCount: number;
+    }) => void;
+  }
+): Promise<HospitalDataset> => {
+  const includeSubfolders = Boolean(options?.includeSubfolders);
+  let { forms: driveForms, sheets: driveSheets } = await getFolderContents(token, folderId, {
+    includeSubfolders,
+    knownFolders: options?.knownFolders,
+  });
+
+  // Resilience: if Drive folder scan returned 0 forms (e.g. shortcuts/shared tree quirks)
+  // while the app already loaded forms for this folder, scan those known forms live.
+  if (
+    driveForms.length === 0 &&
+    includeSubfolders &&
+    Array.isArray(options?.fallbackForms) &&
+    options!.fallbackForms!.length > 0
+  ) {
+    driveForms = options!.fallbackForms!.map((f) => ({
+      id: f.id,
+      name: f.title,
+      folderId,
+      folderPath: f.folderPath || '',
+    }));
+  }
+
+  const sheetsByNormName = new Map<string, string>();
+  const normKey = (s: string) =>
+    (s || '')
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9]/g, '');
+  driveSheets.forEach((sh) => {
+    sheetsByNormName.set(normKey(sh.name), sh.id);
+    sheetsByNormName.set(normKey(sh.name.replace(/\(responses\)|\(câu trả lời\)/gi, '')), sh.id);
+  });
+  (options?.fallbackForms || []).forEach((f) => {
+    if (f.linkedSheetId) {
+      sheetsByNormName.set(normKey(f.title), f.linkedSheetId);
+    }
+  });
+
+  const collected: CollectedFormDataset[] = new Array(driveForms.length);
+  const concurrency = Math.max(1, Math.min(5, options?.concurrency ?? 4));
+  let completed = 0;
+  let inProgress = 0;
+  let totalFoundResponses = 0;
+  let totalDupRemoved = 0;
+  let errorCount = 0;
+
+  const emitProgress = (title: string) => {
+    options?.onProgress?.({
+      completed,
+      total: driveForms.length,
+      inProgress,
+      currentTitle: title,
+      totalFoundResponses,
+      duplicateRemoved: totalDupRemoved,
+      errorCount,
+    });
+  };
+
+  if (driveForms.length > 0) {
+    emitProgress('Bắt đầu quét biểu mẫu trong thư mục...');
+  }
+
+  const processSingleForm = async (idx: number) => {
+    const item = driveForms[idx];
+    const syncedAt = new Date().toISOString();
+    inProgress += 1;
+    emitProgress(item.name);
+
+    try {
+      const details = await getFormDetails(token, item.id);
+      const qById = new Map(details.questions.map((q) => [q.id, q]));
+      const fallbackSheetId =
+        details.linkedSheetId ||
+        sheetsByNormName.get(normKey(details.title)) ||
+        sheetsByNormName.get(normKey(item.name)) ||
+        null;
+
+      let headers: string[] = [];
+      let rows: string[][] = [];
+      let responseIds: string[] = [];
+      let source: CollectedFormDataset['source'] = 'none';
+      let lastError: string | undefined;
+
+      // Strategy 1: Prefer full linked Google Sheet when available (preserves exact Form Responses sheet values & scores)
+      if (fallbackSheetId) {
+        try {
+          const sheetData = await getLinkedSheetDataFull(token, fallbackSheetId, details.title);
+          if (sheetData.headers.length > 0) {
+            headers = sheetData.headers;
+            rows = sheetData.rows.filter((r) => r.some((cell) => cell && cell.trim().length > 0));
+            responseIds = rows.map((_, rIdx) => `sheet_${item.id}_${rIdx + 2}`);
+            source = 'sheets_api';
+          }
+        } catch (sheetErr: any) {
+          lastError = sheetErr?.message;
+        }
+      }
+
+      // Strategy 2: If no Sheet data or empty, read full paginated Google Forms Responses API
+      if (source === 'none' || rows.length === 0) {
+        const apiData = await getFormResponsesAll(token, item.id);
+        if (apiData.error && source === 'none') {
+          lastError = apiData.error;
+        }
+        if (apiData.responses.length > 0) {
+          const orderedQuestions = details.questions;
+          const hasAnyEmail = apiData.responses.some((r) => Boolean(r.respondentEmail));
+          const hasAnyScore = apiData.responses.some((r) => typeof r.totalScore === 'number');
+          headers = [
+            'Dấu thời gian',
+            ...(hasAnyEmail ? ['Địa chỉ email'] : []),
+            ...(hasAnyScore ? ['Điểm số'] : []),
+            ...orderedQuestions.map((q) => q.title),
+          ];
+          rows = apiData.responses.map((r) => [
+            r.createTime || r.lastSubmittedTime || '',
+            ...(hasAnyEmail ? [r.respondentEmail || ''] : []),
+            ...(hasAnyScore ? [typeof r.totalScore === 'number' ? String(r.totalScore) : ''] : []),
+            ...orderedQuestions.map((q) => r.answers[q.id] || ''),
+          ]);
+          responseIds = apiData.responses.map((r, rIdx) => r.responseId || `form_${item.id}_${rIdx}`);
+          source = 'forms_api';
+          // Keep any question titles that appeared in responses even if deleted from form structure
+          const extraQIds = new Set<string>();
+          apiData.responses.forEach((r) => {
+            Object.keys(r.answers).forEach((qid) => {
+              if (!qById.has(qid)) extraQIds.add(qid);
+            });
+          });
+          if (extraQIds.size > 0) {
+            const extraList = Array.from(extraQIds);
+            headers = headers.concat(extraList.map((id) => `Câu hỏi bổ sung (${id.slice(0, 6)})`));
+            rows = apiData.responses.map((r, rIdx) =>
+              rows[rIdx].concat(extraList.map((id) => r.answers[id] || ''))
+            );
+          }
+        }
+      }
+
+      // Deduplicate strictly by unique response ID (Forms API) or exact timestamp+email+content (Sheets API).
+      // Never drop two responses solely because their answer text happens to be identical.
+      const seenKeys = new Set<string>();
+      const dedupedRows: string[][] = [];
+      const dedupedIds: string[] = [];
+      let duplicateRemovedCount = 0;
+
+      const normHeaderForDedup = (h: string) =>
+        (h || '')
+          .toLowerCase()
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .replace(/đ/g, 'd')
+          .trim();
+      const tsIdx = headers.findIndex((h) => {
+        const nh = normHeaderForDedup(h);
+        return nh.includes('dau thoi gian') || nh.includes('timestamp') || nh.includes('thoi gian gui');
+      });
+      const emailIdx = headers.findIndex((h) => normHeaderForDedup(h).includes('email'));
+
+      for (let rIdx = 0; rIdx < rows.length; rIdx++) {
+        const row = rows[rIdx];
+        let dedupKey: string | null = null;
+        if (source === 'forms_api' && responseIds[rIdx]) {
+          dedupKey = `id:${responseIds[rIdx]}`;
+        } else if (source === 'sheets_api') {
+          const tsVal = tsIdx >= 0 ? String(row[tsIdx] || '').trim() : '';
+          const emailVal = emailIdx >= 0 ? String(row[emailIdx] || '').trim().toLowerCase() : '';
+          if (tsVal) {
+            dedupKey = `sheet:${tsVal}|~|${emailVal}|~|${row.map((c) => (c || '').trim()).join('|~|')}`;
+          }
+        }
+        if (dedupKey && seenKeys.has(dedupKey)) {
+          duplicateRemovedCount += 1;
+          continue;
+        }
+        if (dedupKey) seenKeys.add(dedupKey);
+        dedupedRows.push(row);
+        dedupedIds.push(responseIds[rIdx] || `${item.id}_${rIdx}`);
+      }
+
+      totalFoundResponses += rows.length;
+      totalDupRemoved += duplicateRemovedCount;
+      if (dedupedRows.length === 0 && lastError) errorCount += 1;
+
+      collected[idx] = {
+        formId: item.id,
+        title: details.title || item.name,
+        description: details.description || '',
+        folderPath: item.folderPath || '',
+        isAcceptingResponses: details.isAcceptingResponses,
+        linkedSheetId: fallbackSheetId,
+        source,
+        syncStatus:
+          dedupedRows.length > 0 ? 'ok' : lastError ? 'error' : 'empty',
+        errorMessage: dedupedRows.length === 0 ? lastError : undefined,
+        headers,
+        rows: dedupedRows,
+        responseIds: dedupedIds,
+        questions: details.questions,
+        syncedAt,
+        rawResponseCount: rows.length,
+        duplicateRemovedCount,
+      };
+    } catch (err: any) {
+      const msg = err?.message || 'Không thể tải dữ liệu biểu mẫu.';
+      if (msg.includes('TOKEN_EXPIRED')) {
+        throw err;
+      }
+      errorCount += 1;
+      collected[idx] = {
+        formId: item.id,
+        title: item.name,
+        description: '',
+        folderPath: item.folderPath || '',
+        isAcceptingResponses: false,
+        linkedSheetId: null,
+        source: 'none',
+        syncStatus: 'error',
+        errorMessage: msg,
+        headers: [],
+        rows: [],
+        responseIds: [],
+        questions: [],
+        syncedAt,
+        rawResponseCount: 0,
+        duplicateRemovedCount: 0,
+      };
+    } finally {
+      inProgress = Math.max(0, inProgress - 1);
+      completed += 1;
+      emitProgress(item.name);
+    }
+  };
+
+  let cursor = 0;
+  const workers = Array.from({ length: Math.min(concurrency, driveForms.length) }, async () => {
+    while (cursor < driveForms.length) {
+      const idx = cursor++;
+      await processSingleForm(idx);
+    }
+  });
+  await Promise.all(workers);
+
+  const validCollected = collected.filter(Boolean);
+  return {
+    folderId,
+    folderName,
+    includeSubfolders,
+    forms: validCollected,
+    totalFormsScanned: validCollected.length,
+    totalRawResponses: validCollected.reduce((s, f) => s + f.rows.length, 0),
+    syncedAt: new Date().toISOString(),
+  };
+};

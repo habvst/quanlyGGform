@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="medform-mask-bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#149188" />
+      <stop offset="55%" stop-color="#0F766E" />
+      <stop offset="100%" stop-color="#0B5550" />
+    </linearGradient>
+  </defs>
+  <rect x="0" y="0" width="512" height="512" fill="url(#medform-mask-bg)" />
+  <circle cx="256" cy="256" r="176" fill="#0B4F4A" fill-opacity="0.35" stroke="#5EEAD4" stroke-opacity="0.25" stroke-width="4" />
+  <g fill="none" stroke="#FFFFFF" stroke-width="28" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M132 264 H182 L218 170 L278 346 L320 228 L342 264 H380" />
+  </g>
+  <circle cx="380" cy="264" r="11" fill="#5EEAD4" />
+</svg>

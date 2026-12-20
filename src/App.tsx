@@ -9,7 +9,7 @@ import {
   initAuth, googleSignIn, logout, clearAccessToken
 } from './lib/firebase';
 import {
-  getDriveFolders, getFolderContents, getFormDetails, getFormResponses,
+  getDriveFolders, getFolderContents, getFormDetails, getFormResponses, getFormResponsesAll,
   getLinkedSheetData, deleteSheetRow, deleteSheetRows, deleteAllSheetResponses, loadFolderSettings, saveFolderSettings,
   toggleFormAcceptingStatus
 } from './lib/googleApi';
@@ -23,6 +23,8 @@ import { CompatibilityBanner } from './components/CompatibilityBanner';
 import { detectBrowserEnvironment } from './lib/browserCompat';
 import { copyTextSafely } from './lib/clipboard';
 import { ToastContainer, ToastItem, MedEmptyState, MedBadge } from './components/ui';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { OfflineIndicator } from './components/OfflineIndicator';
 
 const Dashboard = lazy(() => import('./components/Dashboard'));
 const FormSettingsModal = lazy(() => import('./components/FormSettingsModal'));
@@ -551,16 +553,18 @@ export default function App() {
               let matchedSheetId: string | null = detail.linkedSheetId || null;
 
               if (!matchedSheetId) {
-                const titleLower = detail.title.toLowerCase();
-                const matchingSheet =
-                  scannedSheets.find(
-                    (s) =>
-                      s.folderId === form.folderId &&
-                      (s.name.toLowerCase().includes(titleLower) || titleLower.includes(s.name.toLowerCase()))
-                  ) ||
-                  scannedSheets.find(
-                    (s) => s.name.toLowerCase().includes(titleLower) || titleLower.includes(s.name.toLowerCase())
+                const titleLower = detail.title.trim().toLowerCase();
+                const isSafeNameMatch = (sheetName: string) => {
+                  const sLower = sheetName.trim().toLowerCase();
+                  return (
+                    titleLower.length >= 3 &&
+                    sLower.length >= 3 &&
+                    (sLower.includes(titleLower) || titleLower.includes(sLower))
                   );
+                };
+                const matchingSheet =
+                  scannedSheets.find((s) => s.folderId === form.folderId && isSafeNameMatch(s.name)) ||
+                  scannedSheets.find((s) => isSafeNameMatch(s.name));
                 if (matchingSheet) {
                   matchedSheetId = matchingSheet.id;
                 }
@@ -961,52 +965,99 @@ export default function App() {
   // 4. Fetch response list for a specific form
   const handleViewResponses = async (form: GoogleFormInfo) => {
     if (!token) return;
+    // Prevent showing stale rows from a previously opened form while loading a different form
+    if (!activeFormForResponses || activeFormForResponses.id !== form.id) {
+      setFormResponsesList([]);
+      setFormResponsesHeaders([]);
+      setFormResponsesRows([]);
+    }
     setActiveFormForResponses(form);
     setIsFetchingResponses(true);
 
-    if (!form.linkedSheetId) {
-      // Direct query using Google Forms Responses API (since there is no matching spreadsheet yet)
-      try {
-        const directResponses = await getFormResponses(token, form.id);
-        const headers = ['Dấu thời gian', 'Email'].concat(form.questions.map(q => q.title));
-        
-        setFormResponsesHeaders(headers);
-        setFormResponsesRows([]);
-
-        const mappedList = directResponses.map((resp, rIdx) => {
-          const answers: Record<string, string> = {};
-          answers['Dấu thời gian'] = resp.timestamp || '';
-          answers['Email'] = resp.email || 'Ẩn danh';
-          
-          form.questions.forEach(q => {
-            answers[q.title] = resp.answers[q.id] || '';
-          });
-
-          return {
-            responseId: resp.responseId,
-            originalIndex: rIdx,
-            timestamp: resp.timestamp || '',
-            email: resp.email || 'Ẩn danh',
-            answers,
-            rowValues: [resp.timestamp || '', resp.email || 'Ẩn danh'].concat(form.questions.map(q => resp.answers[q.id] || ''))
-          };
+    const loadViaFormsApi = async (preserveCacheWhenEmpty = false) => {
+      const apiResult = await getFormResponsesAll(token, form.id);
+      if (apiResult.error && apiResult.responses.length === 0) {
+        throw new Error(apiResult.error);
+      }
+      if (
+        preserveCacheWhenEmpty &&
+        apiResult.responses.length === 0 &&
+        form.headers &&
+        form.rawRows &&
+        form.rawRows.length > 0
+      ) {
+        return { count: 0, preservedCache: true };
+      }
+      const headers = ['Dấu thời gian', 'Email'].concat(form.questions.map(q => q.title));
+      const mappedList = apiResult.responses.map((resp, rIdx) => {
+        const ts = resp.createTime || resp.lastSubmittedTime || '';
+        const emailVal = resp.respondentEmail || 'Ẩn danh';
+        const answers: Record<string, string> = {
+          'Dấu thời gian': ts,
+          'Email': emailVal,
+        };
+        form.questions.forEach(q => {
+          answers[q.title] = resp.answers[q.id] || '';
         });
-
-        setFormResponsesList(mappedList);
-        
-        // Sync freshly fetched responses back to central forms state
-        setForms(prev => prev.map(f => {
-          if (f.id === form.id) {
-            return {
+        return {
+          responseId: resp.responseId || `form-res-${rIdx}`,
+          originalIndex: rIdx,
+          timestamp: ts,
+          email: emailVal,
+          answers,
+          rowValues: [ts, emailVal].concat(form.questions.map(q => resp.answers[q.id] || '')),
+        };
+      });
+      setFormResponsesHeaders(headers);
+      setFormResponsesRows([]);
+      setFormResponsesList(mappedList);
+      setForms(prev => prev.map(f =>
+        f.id === form.id
+          ? {
               ...f,
               responsesCount: mappedList.length,
-              headers: headers,
-              rawRows: mappedList.map(item => item.rowValues)
-            };
-          }
-          return f;
-        }));
-        
+              headers,
+              rawRows: mappedList.map(item => item.rowValues),
+            }
+          : f
+      ));
+      return { count: mappedList.length, preservedCache: false };
+    };
+
+    const restoreCachedRows = () => {
+      if (!form.headers || !form.rawRows || form.rawRows.length === 0) return false;
+      const lowercaseH = form.headers.map(h => h.toLowerCase());
+      const eIdx = lowercaseH.findIndex(h =>
+        ['email', 'mail', 'người nộp', 'người gửi', 'người đánh giá', 'tài khoản', 'respondent'].some(k => h.includes(k))
+      );
+      const tIdx = lowercaseH.findIndex(h =>
+        ['dấu thời gian', 'thời gian', 'timestamp', 'ngày', 'date', 'time'].some(k => h.includes(k))
+      );
+      setFormResponsesHeaders(form.headers);
+      setFormResponsesRows(form.rawRows);
+      setFormResponsesList(
+        form.rawRows.map((row, rIdx) => {
+          const answers: Record<string, string> = {};
+          form.headers!.forEach((h, cIdx) => {
+            answers[h] = row[cIdx] || '';
+          });
+          return {
+            responseId: `cached-${rIdx}`,
+            originalIndex: rIdx,
+            timestamp: row[tIdx >= 0 ? tIdx : 0] || '',
+            email: row[eIdx >= 0 ? eIdx : 1] || 'Ẩn danh',
+            answers,
+            rowValues: row,
+          };
+        })
+      );
+      return true;
+    };
+
+    if (!form.linkedSheetId) {
+      // Direct paginated query using Google Forms Responses API (no linked spreadsheet)
+      try {
+        await loadViaFormsApi(false);
         setIsFetchingResponses(false);
         return;
       } catch (e) {
@@ -1105,9 +1156,47 @@ export default function App() {
         }
         return f;
       }));
-    } catch (err) {
-      console.error('Lỗi nạp câu trả lời:', err);
-      showToast('error', 'Không thể đọc đồng bộ dữ liệu của Sheet liên kết. Vui lòng kiểm tra lại liên kết trang tính.', 'Lỗi đọc Google Sheets');
+    } catch (err: any) {
+      console.error('Lỗi nạp câu trả lời từ Google Sheets, thử chuyển sang Google Forms API:', err);
+      const errMsg = err?.message || '';
+      if (errMsg.includes('TOKEN_EXPIRED')) {
+        showToast('error', 'Phiên xác thực Google đã hết hạn. Vui lòng đăng nhập lại.', 'Phiên hết hạn');
+      } else {
+        // Fallback seamlessly to full paginated Google Forms Responses API
+        try {
+          const { count, preservedCache } = await loadViaFormsApi(true);
+          if (preservedCache) {
+            restoreCachedRows();
+            showToast(
+              'warning',
+              `Không làm mới được Google Sheets (${errMsg || 'lỗi đồng bộ'}). Đang giữ nguyên ${form.rawRows?.length || 0} bản ghi đã tải trước đó.`,
+              'Hiển thị dữ liệu tạm lưu'
+            );
+          } else {
+            showToast(
+              'warning',
+              `Không đọc được Google Sheets liên kết (${errMsg || 'lỗi truy cập'}). Hệ thống đã tự động tải ${count} phản hồi trực tiếp từ Google Forms API.`,
+              'Đã chuyển nguồn đọc'
+            );
+          }
+        } catch (fallbackErr: any) {
+          console.error('Lỗi dự phòng Forms API:', fallbackErr);
+          // If the form already has cached rows in memory, keep displaying them instead of wiping the screen
+          if (restoreCachedRows()) {
+            showToast(
+              'warning',
+              `Không làm mới được Google Sheets (${errMsg || 'lỗi đồng bộ'}). Đang hiển thị ${form.rawRows?.length || 0} bản ghi đã tải trước đó.`,
+              'Hiển thị dữ liệu tạm lưu'
+            );
+          } else {
+            showToast(
+              'error',
+              errMsg || 'Không thể đọc đồng bộ dữ liệu của Sheet liên kết. Vui lòng kiểm tra lại liên kết trang tính.',
+              'Lỗi đọc Google Sheets'
+            );
+          }
+        }
+      }
     } finally {
       setIsFetchingResponses(false);
     }
@@ -1121,6 +1210,14 @@ export default function App() {
     rowIndex: number
   ) => {
     if (!token || !activeFormForResponses || !activeFormForResponses.linkedSheetId) return;
+    if (formResponsesRows.length === 0) {
+      showToast(
+        'warning',
+        'Dữ liệu hiện đang được đọc dự phòng từ Google Forms API (chưa đồng bộ dòng với Google Sheets), nên tạm khóa xóa theo số dòng để tránh xóa nhầm bản ghi.',
+        'Tạm khóa xóa'
+      );
+      return;
+    }
     setIsDeletingResponse(true);
 
     try {
@@ -1289,7 +1386,17 @@ export default function App() {
         new Set(selectedItems.map(item => item.rowIndex).filter(idx => Number.isInteger(idx) && idx >= 0))
       );
 
-      if (activeFormForResponses.linkedSheetId && validRowIndices.length > 0) {
+      if (activeFormForResponses.linkedSheetId && formResponsesRows.length === 0 && !appsScriptUrl) {
+        showToast(
+          'warning',
+          'Dữ liệu hiện đang được đọc dự phòng từ Google Forms API (chưa đồng bộ dòng với Google Sheets), nên tạm khóa xóa theo số dòng để tránh xóa nhầm bản ghi.',
+          'Tạm khóa xóa'
+        );
+        setIsDeletingResponse(false);
+        return;
+      }
+
+      if (activeFormForResponses.linkedSheetId && formResponsesRows.length > 0 && validRowIndices.length > 0) {
         const { sheetTitle } = await getLinkedSheetData(
           token,
           activeFormForResponses.linkedSheetId,
@@ -1707,6 +1814,8 @@ export default function App() {
               </div>
             </button>
 
+            <PWAInstallButton variant="login" />
+
             {authErrorMessage && (
               <div className="bg-red-50 border border-red-200 rounded-xl p-4 text-left space-y-3 animate-in">
                 <div className="flex items-start gap-2.5">
@@ -1940,7 +2049,7 @@ export default function App() {
 
   // MAIN RUNNING APP WORKSPACE
   return (
-    <div className="min-h-screen bg-[#F8FAFC] flex flex-col md:flex-row font-sans text-[#172B3A]">
+    <div className="min-h-screen md:h-screen md:overflow-hidden bg-[#F8FAFC] flex flex-col md:flex-row font-sans text-[#172B3A]">
 
       {/* 1. Mobile Header (shown only on mobile screen widths) */}
       <header className="md:hidden bg-white border-b border-slate-200 px-3.5 py-2.5 flex items-center justify-between gap-2 sticky top-0 z-30">
@@ -1959,6 +2068,7 @@ export default function App() {
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
+          <PWAInstallButton variant="header-mobile" />
           <button
             type="button"
             onClick={() => handleConnectFolder()}
@@ -1984,8 +2094,8 @@ export default function App() {
       {/* 2. Responsive Collapsible Sidebar */}
       <aside
         className={`
-          fixed md:sticky top-0 left-0 z-40 md:z-20
-          h-dvh-safe shrink-0
+          fixed md:relative top-0 left-0 z-40 md:z-20
+          h-dvh-safe md:h-full shrink-0
           bg-[#101B2D] border-r border-slate-800/80 text-slate-200
           flex flex-col justify-between
           transition-[transform,width] duration-200 ease-out
@@ -2264,6 +2374,14 @@ export default function App() {
                   <ChevronRight className={`h-3.5 w-3.5 opacity-60 shrink-0 ${sidebarCollapsed ? 'md:hidden' : ''}`} />
                 </button>
               </nav>
+
+              <div className="pt-3 mt-2 border-t border-slate-800/70">
+                <PWAInstallButton
+                  variant="sidebar"
+                  sidebarCollapsed={sidebarCollapsed}
+                  onAction={() => setMobileMenuOpen(false)}
+                />
+              </div>
             </div>
           </div>
         </div>
@@ -2300,10 +2418,10 @@ export default function App() {
       )}
 
       {/* 3. Right Side Workspace Content Area */}
-      <div className="flex-1 flex flex-col min-w-0">
+      <div className="flex-1 flex flex-col min-w-0 min-h-0 md:h-full md:overflow-hidden">
 
         {/* Desktop Header */}
-        <header className="hidden md:flex bg-white border-b border-slate-200 py-3.5 px-6 lg:px-8 sticky top-0 z-30 shrink-0 items-center justify-between gap-4">
+        <header className="hidden md:flex bg-white border-b border-slate-200 py-3.5 px-6 lg:px-8 shrink-0 items-center justify-between gap-4 z-10">
           <div className="text-left min-w-0">
             <div className="text-xs text-[#64748B] flex items-center gap-1.5 min-w-0">
               <span>MEDFORM OS</span>
@@ -2362,11 +2480,13 @@ export default function App() {
           </div>
         </header>
 
-        {/* Browser / Device Compatibility Banner (Non-blocking) */}
-        <CompatibilityBanner report={compatReport} />
+        {/* Independent Right-Side Scroll Container */}
+        <div className="flex-1 min-h-0 md:overflow-y-auto scrollbar-thin">
+          {/* Browser / Device Compatibility Banner (Non-blocking) */}
+          <CompatibilityBanner report={compatReport} />
 
-        {/* Content Wrapper */}
-        <main className="flex-1 p-3.5 sm:p-5 lg:p-8 max-w-7xl w-full mx-auto">
+          {/* Content Wrapper */}
+          <main className="flex-1 p-3.5 sm:p-5 lg:p-8 max-w-7xl w-full mx-auto">
           {activeFormForResponses ? (
             isFetchingResponses ? (
               <div className="py-20 flex flex-col items-center justify-center bg-white rounded-2xl border border-slate-200 shadow-[var(--shadow-card)] text-center px-4">
@@ -2581,6 +2701,9 @@ export default function App() {
                     <Dashboard
                       forms={forms}
                       folderName={selectedFolderName}
+                      folderId={selectedFolderId}
+                      token={token || undefined}
+                      knownFolders={folders}
                       notifications={notifications}
                       onMarkNotificationRead={(id) => {
                         setNotifications(prev => prev.map(n => n.id === id ? { ...n, read: true } : n));
@@ -2636,7 +2759,8 @@ export default function App() {
               )}
             </div>
           )}
-        </main>
+          </main>
+        </div>
       </div>
 
       {/* Settings Dialog Modal */}
@@ -2660,6 +2784,9 @@ export default function App() {
         </ErrorBoundary>
       )}
 
+      {/* Dismissible Mobile PWA Install Banner */}
+      <PWAInstallButton variant="banner" />
+
       {/* Non-blocking System Toast Notifications */}
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
     </div>
@@ -2669,6 +2796,7 @@ export default function App() {
   return (
     <MotionConfig reducedMotion={compatReport.shouldReduceEffects ? 'always' : 'user'}>
       {renderAppView()}
+      <OfflineIndicator />
     </MotionConfig>
   );
 }

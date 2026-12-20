@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React from 'react';
+import React, { Suspense, useState } from 'react';
 import {
   PieChart,
   Pie,
@@ -21,24 +21,41 @@ import {
   ClipboardCheck,
   FileText,
   AlertTriangle,
+  LayoutDashboard,
+  Sparkles,
+  Loader2,
 } from 'lucide-react';
-import { GoogleFormInfo, SystemNotification } from '../types';
+import { DriveFolder, GoogleFormInfo, SystemNotification } from '../types';
+import { ErrorBoundary } from './ErrorBoundary';
+
+const HospitalAnalyticsPanel = React.lazy(
+  () => import('./hospital/HospitalAnalyticsPanel')
+);
 
 interface DashboardProps {
   forms: GoogleFormInfo[];
   folderName: string;
+  folderId?: string;
+  token?: string;
+  knownFolders?: DriveFolder[];
   notifications: SystemNotification[];
   onMarkNotificationRead: (id: string) => void;
   onClearNotifications: () => void;
 }
 
+type DashboardSubView = 'overview' | 'hospital-ai';
+
 export default function Dashboard({
   forms,
   folderName,
+  folderId,
+  token,
+  knownFolders,
   notifications,
   onMarkNotificationRead,
   onClearNotifications,
 }: DashboardProps) {
+  const [subView, setSubView] = useState<DashboardSubView>('overview');
   const totalResponses = forms.reduce((acc, f) => acc + f.responsesCount, 0);
   const activeFormsCount = forms.filter((f) => f.isAcceptingResponses).length;
   const closedFormsCount = Math.max(0, forms.length - activeFormsCount);
@@ -134,6 +151,77 @@ export default function Dashboard({
 
   return (
     <div className="space-y-6">
+      {/* Sub-module Switcher inside Bảng vận hành */}
+      <div className="bg-white border border-slate-200 rounded-2xl p-2 shadow-[var(--shadow-card)] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+        <div
+          role="tablist"
+          aria-label="Phân hệ Bảng vận hành"
+          className="inline-flex flex-wrap items-center gap-1.5 bg-slate-100/90 p-1 rounded-xl"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={subView === 'overview'}
+            onClick={() => setSubView('overview')}
+            className={`min-h-[38px] inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-semibold transition-all cursor-pointer ${
+              subView === 'overview'
+                ? 'bg-white text-[#172B3A] shadow-sm border border-slate-200/70'
+                : 'text-[#64748B] hover:text-[#172B3A]'
+            }`}
+          >
+            <LayoutDashboard className="h-4 w-4 shrink-0 text-[#0F766E]" />
+            <span>Tổng quan vận hành</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={subView === 'hospital-ai'}
+            onClick={() => setSubView('hospital-ai')}
+            className={`min-h-[38px] inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-semibold transition-all cursor-pointer ${
+              subView === 'hospital-ai'
+                ? 'bg-[#0F766E] text-white shadow-sm'
+                : 'text-[#64748B] hover:text-[#0F766E]'
+            }`}
+          >
+            <Sparkles className="h-4 w-4 shrink-0" />
+            <span>Báo cáo &amp; Phân tích AI</span>
+          </button>
+        </div>
+
+        <p className="text-[11px] sm:text-xs text-[#64748B] px-2 text-left sm:text-right">
+          {subView === 'overview'
+            ? 'Theo dõi trạng thái tiếp nhận phản hồi và nhật ký phiên làm việc'
+            : 'Tổng hợp đa biểu mẫu, phân tích chất lượng bệnh viện & xuất báo cáo chuẩn'}
+        </p>
+      </div>
+
+      {subView === 'hospital-ai' ? (
+        <ErrorBoundary
+          variant="section"
+          sectionName="Báo cáo phân tích chất lượng bệnh viện bằng AI"
+          onResetSection={() => setSubView('overview')}
+        >
+          <Suspense
+            fallback={
+              <div className="bg-white border border-slate-200 rounded-2xl p-12 flex flex-col items-center justify-center gap-3 text-[#64748B] shadow-[var(--shadow-card)]">
+                <Loader2 className="h-7 w-7 animate-spin text-[#0F766E]" />
+                <p className="text-sm font-semibold text-[#172B3A]">
+                  Đang tải phân hệ báo cáo &amp; phân tích AI...
+                </p>
+              </div>
+            }
+          >
+            <HospitalAnalyticsPanel
+              token={token}
+              folderId={folderId}
+              folderName={folderName}
+              knownFolders={knownFolders}
+              fallbackForms={forms}
+            />
+          </Suspense>
+        </ErrorBoundary>
+      ) : (
+        <>
       {/* KPI Overviews (Clean 4-column Medical SaaS Grid) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-[var(--shadow-card)] text-left flex items-start justify-between gap-3">
@@ -472,6 +560,8 @@ export default function Dashboard({
           )}
         </div>
       </div>
+        </>
+      )}
     </div>
   );
 }
