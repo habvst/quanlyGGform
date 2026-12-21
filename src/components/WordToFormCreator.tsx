@@ -44,6 +44,11 @@ import {
 } from '../lib/googleApi';
 import { copyTextSafely } from '../lib/clipboard';
 import {
+  computeSmartPointDistribution,
+  SmartScoreResult,
+  SmartScoreStrategy,
+} from '../lib/smartQuizScoring';
+import {
   detectDocumentFormat,
   extractRichDocx,
   fileToBase64,
@@ -129,6 +134,7 @@ function buildDefaultConfig(
     quizScoreMode: 'fixed',
     fixedPointsValue: 1,
     totalQuizPoints: 10,
+    smartScoreStrategy: 'last',
     shuffleQuestions: false,
     shuffleOptions: false,
     requireAllQuestions: true,
@@ -882,16 +888,120 @@ export const WordToFormCreator: React.FC<WordToFormCreatorProps> = ({
     };
   }, [quizDoc]);
 
+  // Compute smart natural-number point distribution map per active form
+  const smartScoreAnalysis = useMemo(() => {
+    const empty: {
+      overall: SmartScoreResult | null;
+      byGroup: Record<string, SmartScoreResult>;
+      pointsMap: Record<string, number>;
+      hasError: boolean;
+      errorMessage: string | null;
+      suggestedTotal: number | null;
+    } = {
+      overall: null,
+      byGroup: {},
+      pointsMap: {},
+      hasError: false,
+      errorMessage: null,
+      suggestedTotal: null,
+    };
+    if (!quizDoc || !config.isQuizMode) return empty;
+    if (config.quizScoreMode !== 'smart' && config.quizScoreMode !== 'equal') return empty;
+
+    const strategy: SmartScoreStrategy = config.smartScoreStrategy || 'last';
+    const isSeparate =
+      config.outputMode === 'separate_per_group' && quizDoc.groups.length > 1;
+
+    if (isSeparate) {
+      const byGroup: Record<string, SmartScoreResult> = {};
+      const pointsMap: Record<string, number> = {};
+      let firstError: string | null = null;
+      let firstSuggestion: number | null = null;
+
+      quizDoc.groups.forEach((grp) => {
+        const gradables = quizDoc.questions.filter(
+          (q) => q.groupId === grp.id && !q.excluded && !q.notGraded
+        );
+        if (gradables.length === 0) return;
+        const res = computeSmartPointDistribution(
+          gradables.length,
+          config.totalQuizPoints,
+          strategy
+        );
+        byGroup[grp.id] = res;
+        if (res.valid) {
+          gradables.forEach((q, idx) => {
+            pointsMap[q.id] = res.points[idx];
+          });
+        } else if (!firstError) {
+          firstError = `Nhóm "${grp.title}": ${res.error}`;
+          firstSuggestion = res.suggestedTotals[0] ?? 100;
+        }
+      });
+
+      const allGradables = quizDoc.questions.filter((q) => !q.excluded && !q.notGraded);
+      const overall = computeSmartPointDistribution(
+        allGradables.length,
+        config.totalQuizPoints,
+        strategy
+      );
+
+      return {
+        overall,
+        byGroup,
+        pointsMap,
+        hasError: Boolean(firstError),
+        errorMessage: firstError,
+        suggestedTotal: firstSuggestion,
+      };
+    }
+
+    const gradables = quizDoc.questions.filter((q) => !q.excluded && !q.notGraded);
+    const overall = computeSmartPointDistribution(
+      gradables.length,
+      config.totalQuizPoints,
+      strategy
+    );
+    const pointsMap: Record<string, number> = {};
+    if (overall.valid) {
+      gradables.forEach((q, idx) => {
+        pointsMap[q.id] = overall.points[idx];
+      });
+    }
+
+    return {
+      overall,
+      byGroup: {},
+      pointsMap,
+      hasError: !overall.valid,
+      errorMessage: overall.error || null,
+      suggestedTotal: overall.suggestedTotals[0] ?? 100,
+    };
+  }, [
+    quizDoc,
+    config.isQuizMode,
+    config.quizScoreMode,
+    config.totalQuizPoints,
+    config.smartScoreStrategy,
+    config.outputMode,
+  ]);
+
   // Compute per-question points based on quizScoreMode
   const getComputedPoints = (q: ParsedQuizQuestion): number => {
     if (!config.isQuizMode || q.notGraded || q.excluded) return 0;
-    if (config.quizScoreMode === 'fixed') return Math.max(0, config.fixedPointsValue || 0);
+    if (config.quizScoreMode === 'fixed') return Math.max(0, Math.round(config.fixedPointsValue || 0));
+    if (config.quizScoreMode === 'smart') {
+      return smartScoreAnalysis.pointsMap[q.id] ?? 0;
+    }
     if (config.quizScoreMode === 'equal') {
       const gradableCount =
         quizDoc?.questions.filter((item) => !item.excluded && !item.notGraded).length || 1;
+      if (config.totalQuizPoints < gradableCount || !Number.isInteger(config.totalQuizPoints)) {
+        return 0;
+      }
       return Math.max(1, Math.round(config.totalQuizPoints / gradableCount));
     }
-    return Math.max(0, q.points || 0);
+    return Math.max(0, Math.round(q.points || 0));
   };
 
   const totalComputedPoints = useMemo(() => {
@@ -899,7 +1009,14 @@ export const WordToFormCreator: React.FC<WordToFormCreatorProps> = ({
     return quizDoc.questions
       .filter((q) => !q.excluded && !q.notGraded)
       .reduce((sum, q) => sum + getComputedPoints(q), 0);
-  }, [quizDoc, config.isQuizMode, config.quizScoreMode, config.fixedPointsValue, config.totalQuizPoints]);
+  }, [
+    quizDoc,
+    config.isQuizMode,
+    config.quizScoreMode,
+    config.fixedPointsValue,
+    config.totalQuizPoints,
+    smartScoreAnalysis,
+  ]);
 
   // Filtered questions for Stage 3
   const filteredQuestions = useMemo(() => {
@@ -1104,6 +1221,18 @@ export const WordToFormCreator: React.FC<WordToFormCreatorProps> = ({
     const activeQuestions = quizDoc.questions.filter((q) => !q.excluded);
     if (activeQuestions.length === 0) {
       setCreationError('Không còn câu hỏi nào đang được chọn để tạo biểu mẫu.');
+      return;
+    }
+
+    if (
+      config.isQuizMode &&
+      (config.quizScoreMode === 'smart' || config.quizScoreMode === 'equal') &&
+      smartScoreAnalysis.hasError
+    ) {
+      setCreationError(
+        smartScoreAnalysis.errorMessage ||
+          'Tổng điểm hiện tại không thể phân phối thành số tự nhiên trên Google Forms. Vui lòng đổi ngưỡng tổng điểm sang 100.'
+      );
       return;
     }
 
@@ -2336,51 +2465,226 @@ export const WordToFormCreator: React.FC<WordToFormCreatorProps> = ({
                 </label>
 
                 {config.isQuizMode && (
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-[#CCFBF1]">
-                    <select
-                      value={config.quizScoreMode}
-                      onChange={(e) =>
-                        setConfig((p) => ({
-                          ...p,
-                          quizScoreMode: e.target.value as QuizFormCreationConfig['quizScoreMode'],
-                        }))
-                      }
-                      className="min-h-[38px] px-3 py-1.5 border border-[#99F6E4] rounded-xl text-xs font-semibold bg-white text-[#172B3A]"
-                    >
-                      <option value="fixed">Điểm cố định mỗi câu</option>
-                      <option value="equal">Chia đều theo tổng điểm</option>
-                      <option value="manual">Giữ điểm từng câu đã chỉnh</option>
-                    </select>
-                    {config.quizScoreMode === 'fixed' && (
-                      <input
-                        type="number"
-                        min={0}
-                        value={config.fixedPointsValue}
+                  <div className="space-y-3 pt-2 border-t border-[#CCFBF1]">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <select
+                        value={config.quizScoreMode}
                         onChange={(e) =>
                           setConfig((p) => ({
                             ...p,
-                            fixedPointsValue: Math.max(0, Number(e.target.value) || 0),
+                            quizScoreMode: e.target.value as QuizFormCreationConfig['quizScoreMode'],
                           }))
                         }
-                        className="min-h-[38px] px-3 py-1.5 border border-[#99F6E4] rounded-xl text-xs font-mono font-bold bg-white"
-                        placeholder="Điểm / câu"
-                      />
-                    )}
-                    {config.quizScoreMode === 'equal' && (
-                      <input
-                        type="number"
-                        min={1}
-                        value={config.totalQuizPoints}
-                        onChange={(e) =>
-                          setConfig((p) => ({
-                            ...p,
-                            totalQuizPoints: Math.max(1, Number(e.target.value) || 10),
-                          }))
-                        }
-                        className="min-h-[38px] px-3 py-1.5 border border-[#99F6E4] rounded-xl text-xs font-mono font-bold bg-white"
-                        placeholder="Tổng điểm"
-                      />
-                    )}
+                        className="min-h-[38px] px-3 py-1.5 border border-[#99F6E4] rounded-xl text-xs font-semibold bg-white text-[#172B3A]"
+                      >
+                        <option value="smart">Chia điểm thông minh (số tự nhiên)</option>
+                        <option value="equal">Chia đều theo tổng điểm</option>
+                        <option value="fixed">Điểm cố định mỗi câu</option>
+                        <option value="manual">Giữ điểm từng câu đã chỉnh</option>
+                      </select>
+
+                      {config.quizScoreMode === 'fixed' && (
+                        <input
+                          type="number"
+                          min={0}
+                          step={1}
+                          value={config.fixedPointsValue}
+                          onChange={(e) =>
+                            setConfig((p) => ({
+                              ...p,
+                              fixedPointsValue: Math.max(0, Math.round(Number(e.target.value) || 0)),
+                            }))
+                          }
+                          className="min-h-[38px] px-3 py-1.5 border border-[#99F6E4] rounded-xl text-xs font-mono font-bold bg-white"
+                          placeholder="Điểm / câu"
+                        />
+                      )}
+
+                      {(config.quizScoreMode === 'equal' || config.quizScoreMode === 'smart') && (
+                        <input
+                          type="number"
+                          min={1}
+                          step="any"
+                          value={config.totalQuizPoints}
+                          onChange={(e) =>
+                            setConfig((p) => ({
+                              ...p,
+                              totalQuizPoints: Number(e.target.value),
+                            }))
+                          }
+                          className={`min-h-[38px] px-3 py-1.5 border rounded-xl text-xs font-mono font-bold bg-white ${
+                            smartScoreAnalysis.hasError
+                              ? 'border-red-400 text-red-700 focus:outline-red-500'
+                              : 'border-[#99F6E4] text-[#172B3A]'
+                          }`}
+                          placeholder="Tổng điểm (số tự nhiên)"
+                        />
+                      )}
+
+                      {config.quizScoreMode === 'smart' && (
+                        <select
+                          value={config.smartScoreStrategy || 'last'}
+                          onChange={(e) =>
+                            setConfig((p) => ({
+                              ...p,
+                              smartScoreStrategy: e.target.value as SmartScoreStrategy,
+                            }))
+                          }
+                          className="min-h-[38px] px-3 py-1.5 border border-[#99F6E4] rounded-xl text-xs font-semibold bg-white text-[#172B3A]"
+                        >
+                          <option value="last">Cộng điểm dư vào các câu cuối</option>
+                          <option value="first">Cộng điểm dư vào các câu đầu</option>
+                          <option value="spread">Phân bố điểm dư xen kẽ đều</option>
+                        </select>
+                      )}
+                    </div>
+
+                    {/* Error state: impossible natural-number distribution (e.g., 10 points / 15 questions) */}
+                    {(config.quizScoreMode === 'smart' || config.quizScoreMode === 'equal') &&
+                      smartScoreAnalysis.hasError && (
+                        <div className="rounded-xl bg-red-50 border border-red-200 p-3.5 text-xs text-red-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                          <div className="flex items-start gap-2">
+                            <AlertCircle className="h-4 w-4 text-red-600 shrink-0 mt-0.5" />
+                            <div className="space-y-0.5">
+                              <p className="font-bold">Không thể phân phối điểm số tự nhiên</p>
+                              <p className="leading-relaxed">{smartScoreAnalysis.errorMessage}</p>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setConfig((p) => ({
+                                ...p,
+                                quizScoreMode: 'smart',
+                                totalQuizPoints: smartScoreAnalysis.suggestedTotal || 100,
+                              }))
+                            }
+                            className="min-h-[34px] px-3.5 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-semibold shrink-0 cursor-pointer"
+                          >
+                            Dùng ngưỡng {smartScoreAnalysis.suggestedTotal || 100} điểm
+                          </button>
+                        </div>
+                      )}
+
+                    {/* Warning when user picks 'equal' but total is not evenly divisible (e.g., 10 / 7) */}
+                    {config.quizScoreMode === 'equal' &&
+                      !smartScoreAnalysis.hasError &&
+                      smartScoreAnalysis.overall &&
+                      !smartScoreAnalysis.overall.isExactEqual && (
+                        <div className="rounded-xl bg-amber-50 border border-amber-200 p-3.5 text-xs text-amber-900 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                          <div className="flex items-start gap-2">
+                            <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
+                            <div className="space-y-0.5">
+                              <p className="font-bold">
+                                {config.totalQuizPoints} chia {smartScoreAnalysis.overall.questionCount} câu bị lẻ số thập phân
+                              </p>
+                              <p>
+                                Google Forms chỉ nhận điểm là số tự nhiên nên nếu chia đều sẽ bị làm tròn thành{' '}
+                                <strong>{totalComputedPoints} điểm</strong>. Khuyến nghị chuyển sang{' '}
+                                <strong>Chia điểm thông minh</strong> ({smartScoreAnalysis.overall.summaryText}).
+                              </p>
+                            </div>
+                          </div>
+                          <div className="flex flex-wrap gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => setConfig((p) => ({ ...p, quizScoreMode: 'smart' }))}
+                              className="min-h-[34px] px-3 py-1.5 rounded-lg bg-[#0F766E] hover:bg-[#0D5E58] text-white text-xs font-semibold cursor-pointer"
+                            >
+                              Bật chia thông minh
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setConfig((p) => ({
+                                  ...p,
+                                  quizScoreMode: 'smart',
+                                  totalQuizPoints: smartScoreAnalysis.suggestedTotal || 100,
+                                }))
+                              }
+                              className="min-h-[34px] px-3 py-1.5 rounded-lg border border-amber-300 bg-white hover:bg-amber-100 text-amber-900 text-xs font-semibold cursor-pointer"
+                            >
+                              Đổi sang {smartScoreAnalysis.suggestedTotal || 100} điểm
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                    {/* Live Smart Breakdown Preview */}
+                    {config.quizScoreMode === 'smart' &&
+                      !smartScoreAnalysis.hasError &&
+                      smartScoreAnalysis.overall && (
+                        <div className="rounded-xl bg-white border border-[#CCFBF1] p-3.5 space-y-2.5 text-xs">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 text-[#0F766E] font-bold">
+                              <CheckCircle2 className="h-4 w-4 shrink-0" />
+                              <span>
+                                {config.outputMode === 'separate_per_group' && quizDoc.groups.length > 1
+                                  ? `Phân phối thông minh theo từng biểu mẫu (mỗi form = ${config.totalQuizPoints} điểm)`
+                                  : smartScoreAnalysis.overall.summaryText}
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                updateQuizDocument((prev) => ({
+                                  ...prev,
+                                  questions: prev.questions.map((q) => ({
+                                    ...q,
+                                    points:
+                                      q.excluded || q.notGraded
+                                        ? 0
+                                        : smartScoreAnalysis.pointsMap[q.id] ?? q.points,
+                                  })),
+                                }));
+                                setConfig((p) => ({ ...p, quizScoreMode: 'manual' }));
+                              }}
+                              className="min-h-[30px] px-2.5 py-1 rounded-lg border border-[#99F6E4] bg-[#F0FDFA] hover:bg-[#CCFBF1] text-[#0F766E] text-[11px] font-semibold cursor-pointer"
+                            >
+                              Áp dụng để tự tinh chỉnh từng câu
+                            </button>
+                          </div>
+
+                          {config.outputMode === 'separate_per_group' && quizDoc.groups.length > 1 ? (
+                            <div className="space-y-1.5">
+                              {quizDoc.groups.map((grp) => {
+                                const grRes = smartScoreAnalysis.byGroup[grp.id];
+                                if (!grRes) return null;
+                                return (
+                                  <div
+                                    key={grp.id}
+                                    className="text-[11px] text-[#475569] flex flex-wrap items-center justify-between gap-2 bg-slate-50 rounded-lg px-2.5 py-1.5 border border-slate-200"
+                                  >
+                                    <span className="font-semibold text-[#172B3A]">{grp.title}</span>
+                                    <span className="font-mono text-[#0F766E]">{grRes.summaryText}</span>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          ) : (
+                            <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto pt-0.5">
+                              {quizDoc.questions
+                                .filter((q) => !q.excluded && !q.notGraded)
+                                .map((q, idx) => {
+                                  const pt = smartScoreAnalysis.pointsMap[q.id] ?? 0;
+                                  const isHigher = pt > (smartScoreAnalysis.overall?.basePoints ?? 0);
+                                  return (
+                                    <span
+                                      key={q.id}
+                                      className={`px-2 py-0.5 rounded-md font-mono text-[11px] font-semibold border ${
+                                        isHigher
+                                          ? 'bg-[#0F766E]/10 text-[#0F766E] border-[#99F6E4]'
+                                          : 'bg-slate-50 text-[#475569] border-slate-200'
+                                      }`}
+                                    >
+                                      C{idx + 1}: {pt}đ
+                                    </span>
+                                  );
+                                })}
+                            </div>
+                          )}
+                        </div>
+                      )}
                   </div>
                 )}
               </div>
@@ -2560,9 +2864,14 @@ export const WordToFormCreator: React.FC<WordToFormCreatorProps> = ({
               </button>
               <button
                 type="button"
-                disabled={isCreating}
+                disabled={
+                  isCreating ||
+                  (config.isQuizMode &&
+                    (config.quizScoreMode === 'smart' || config.quizScoreMode === 'equal') &&
+                    smartScoreAnalysis.hasError)
+                }
                 onClick={handleCreateGoogleForms}
-                className="min-h-[46px] px-7 py-2.5 rounded-xl bg-[#0F766E] hover:bg-[#0D5E58] text-white text-sm font-bold inline-flex items-center justify-center gap-2 shadow-sm disabled:bg-slate-300 cursor-pointer"
+                className="min-h-[46px] px-7 py-2.5 rounded-xl bg-[#0F766E] hover:bg-[#0D5E58] text-white text-sm font-bold inline-flex items-center justify-center gap-2 shadow-sm disabled:bg-slate-300 disabled:cursor-not-allowed cursor-pointer"
               >
                 {isCreating ? (
                   <>

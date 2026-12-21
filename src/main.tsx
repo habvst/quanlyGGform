@@ -10,7 +10,7 @@ import './index.css';
 const initialCompatReport = detectBrowserEnvironment();
 applyCompatibilityClasses(initialCompatReport);
 
-if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
+if (import.meta.env.PROD && typeof window !== 'undefined' && 'serviceWorker' in navigator) {
   try {
     registerSW({
       immediate: true,

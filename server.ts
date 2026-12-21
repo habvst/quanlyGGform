@@ -795,13 +795,266 @@ NGUYÊN TẮC BẮT BUỘC:
     }
   });
 
+  // Authoritative server clock endpoint (Vietnam UTC+7) for exam countdowns & validation
+  app.get("/api/server-time", (_req, res) => {
+    const now = new Date();
+    res.setHeader("Cache-Control", "no-store");
+    res.json({
+      serverTimeMs: now.getTime(),
+      iso: now.toISOString(),
+      vietnamTime: now.toLocaleString("vi-VN", {
+        timeZone: "Asia/Ho_Chi_Minh",
+        day: "2-digit",
+        month: "2-digit",
+        year: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+        hour12: false,
+      }),
+    });
+  });
+
+  // Gemini AI Analysis endpoint strictly grounded in real exam statistics
+  const EXAM_ANALYSIS_SCHEMA = {
+    type: "object",
+    required: [
+      "overviewSummary",
+      "completionAssessment",
+      "scoreDistributionAnalysis",
+      "tierAnalysis",
+      "passFailAnalysis",
+      "keyObservations",
+      "qualityAssessment",
+      "recommendations",
+      "conclusion",
+      "dataIntegrityNote",
+    ],
+    properties: {
+      overviewSummary: { type: "string" },
+      completionAssessment: { type: "string" },
+      scoreDistributionAnalysis: { type: "string" },
+      tierAnalysis: {
+        type: "object",
+        required: ["highGroup", "mediumGroup", "lowGroup"],
+        properties: {
+          highGroup: { type: "string" },
+          mediumGroup: { type: "string" },
+          lowGroup: { type: "string" },
+        },
+      },
+      passFailAnalysis: { type: "string" },
+      keyObservations: { type: "array", items: { type: "string" } },
+      qualityAssessment: { type: "string" },
+      recommendations: { type: "array", items: { type: "string" } },
+      conclusion: { type: "string" },
+      dataIntegrityNote: { type: "string" },
+    },
+  };
+
+  app.post("/api/gemini/exam-analyze", async (req, res) => {
+    try {
+      const { exam, stats, topRanking } = req.body || {};
+      if (!exam || !stats || typeof stats !== "object") {
+        return res.status(400).json({ error: "Thiếu dữ liệu kỳ thi hoặc thống kê đã xác minh." });
+      }
+      if (!process.env.GEMINI_API_KEY) {
+        const formatted = formatGeminiErrorResponse(new Error("Missing key"));
+        return res.status(formatted.status).json({ error: formatted.message, code: "API_KEY_MISSING" });
+      }
+
+      // Send strictly aggregated, de-identified metrics to Gemini (no personal emails/names)
+      const sanitizedContext = {
+        examInfo: {
+          examId: String(exam.examId || "").slice(0, 60),
+          examName: String(exam.examName || "").slice(0, 200),
+          durationMinutes: Number(exam.durationMinutes || 0),
+          maxScore: Number(exam.maxScore || 0),
+          passScorePercent: Number(exam.passScorePercent || 0),
+          isQuizForm: Boolean(exam.isQuizForm),
+        },
+        verifiedStatistics: stats,
+        rankingScoreSummary: Array.isArray(topRanking)
+          ? topRanking.slice(0, 20).map((r: any) => ({
+              rank: Number(r.rank || 0),
+              score: Number(r.score || 0),
+              maxScore: Number(r.maxScore || 0),
+              scorePercent: Number(r.scorePercent || 0),
+              durationLabel: String(r.durationLabel || "").slice(0, 40),
+              isLate: Boolean(r.isLate),
+            }))
+          : [],
+      };
+
+      const systemInstruction =
+        "Bạn là chuyên gia khảo thí và quản lý chất lượng đào tạo y tế. " +
+        "Hãy phân tích CHÍNH XÁC dữ liệu thống kê kỳ thi được cung cấp bằng tiếng Việt chuyên nghiệp. " +
+        "TUYỆT ĐỐI KHÔNG tự bịa thêm số liệu, KHÔNG suy đoán tên thí sinh hay thông tin không có trong dữ liệu đầu vào. " +
+        "Nêu rõ phần nào là số liệu thống kê thực tế và phần nào là nhận định/đề xuất do AI tạo ra. " +
+        "Nếu dữ liệu điểm số chưa có (ví dụ Form chưa bật Quiz), hãy nói rõ giới hạn đó.";
+
+      const interaction = await callGeminiWithRetry(() =>
+        ai.interactions.create({
+          model: "gemini-helium",
+          system_instruction: systemInstruction,
+          input: `Hãy phân tích toàn diện kết quả kỳ thi trực tuyến sau đây và trả về đúng JSON schema:\n${JSON.stringify(sanitizedContext)}`,
+          generation_config: { thinking_level: "medium" },
+          response_format: {
+            type: "text",
+            mime_type: "application/json",
+            schema: EXAM_ANALYSIS_SCHEMA,
+          },
+          store: false,
+        })
+      );
+
+      const parsed = parseJsonFromModelText(interaction.output_text || "{}");
+      return res.json({
+        ...parsed,
+        generatedAt: new Date().toISOString(),
+        modelUsed: "gemini-helium",
+      });
+    } catch (error: any) {
+      console.error("[Gemini Exam Analyze Error]:", error?.status || "", error?.message || error);
+      const formatted = formatGeminiErrorResponse(error);
+      return res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
+  // Secured Online Exam Apps Script Action Router (admin vs participant separation)
+  const EXAM_ADMIN_ACTIONS = new Set([
+    "exam_list",
+    "exam_create",
+    "exam_update",
+    "exam_status",
+    "exam_start",
+    "exam_pause",
+    "exam_resume",
+    "exam_end",
+    "exam_close_now",
+    "exam_dashboard",
+    "exam_ranking",
+    "exam_results",
+    "exam_report",
+    "exam_report_retry",
+    "exam_ensure_triggers",
+  ]);
+  const EXAM_PARTICIPANT_ACTIONS = new Set([
+    "exam_register_participant",
+    "exam_heartbeat",
+  ]);
+
+  app.post("/api/exam/action", async (req, res) => {
+    try {
+      const { url, action, payload } = req.body || {};
+      if (!action || typeof action !== "string") {
+        return res.status(400).json({ status: "error", error: "Thiếu tham số action." });
+      }
+      const isAdminAction = EXAM_ADMIN_ACTIONS.has(action);
+      const isParticipantAction = EXAM_PARTICIPANT_ACTIONS.has(action);
+      if (!isAdminAction && !isParticipantAction) {
+        return res.status(403).json({ status: "error", error: `Thao tác không được phép: ${action}` });
+      }
+      if (!url || typeof url !== "string" || !isValidAppsScriptUrl(url.trim())) {
+        return res.status(400).json({
+          status: "error",
+          error: "Địa chỉ Apps Script Web App không hợp lệ.",
+        });
+      }
+
+      // Enforce bearer token verification on every admin exam mutation/query
+      if (isAdminAction) {
+        const authHeader = String(req.headers.authorization || "");
+        const bearerToken = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+        if (!bearerToken) {
+          return res.status(401).json({
+            status: "error",
+            error: "Thiếu mã xác thực quản trị viên. Vui lòng đăng nhập lại Google.",
+          });
+        }
+        try {
+          const verifyRes = await fetch(
+            `https://www.googleapis.com/oauth2/v3/tokeninfo?access_token=${encodeURIComponent(bearerToken)}`
+          );
+          if (!verifyRes.ok) {
+            return res.status(401).json({
+              status: "error",
+              error: "Phiên xác thực quản trị viên đã hết hạn hoặc không hợp lệ.",
+            });
+          }
+        } catch {
+          return res.status(401).json({
+            status: "error",
+            error: "Không thể xác minh phiên đăng nhập Google.",
+          });
+        }
+      }
+
+      const forwardPayload = {
+        ...(payload && typeof payload === "object" ? payload : {}),
+        action,
+        serverTimestampIso: new Date().toISOString(),
+      };
+
+      const upstream = await fetch(url.trim(), {
+        method: "POST",
+        headers: { "Content-Type": "text/plain" },
+        body: JSON.stringify(forwardPayload),
+      });
+      const text = await upstream.text();
+      try {
+        return res.json(JSON.parse(text));
+      } catch {
+        return res.status(502).json({
+          status: "error",
+          error: "Phản hồi từ Apps Script không đúng định dạng JSON. Hãy kiểm tra quyền Web App (Anyone).",
+        });
+      }
+    } catch (error: any) {
+      console.error("[Exam Action Proxy Error]:", error?.message || error);
+      return res.status(500).json({ status: "error", error: error?.message || "Lỗi kết nối máy chủ trung gian." });
+    }
+  });
+
   // Vite middleware development / production
   const isProd = process.env.NODE_ENV === "production";
   if (!isProd) {
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: false,
+      },
       appType: "spa",
     });
+
+    // Vite 6 client-inject still invokes transport.connect() toward port 24678
+    // in middlewareMode even when hmr is false, causing "WebSocket closed without opened."
+    // Neutralize only the WebSocket connect call while preserving Vite client helpers.
+    app.get("/@vite/client", async (_req, res, next) => {
+      try {
+        const result = await vite.transformRequest("/@vite/client");
+        if (!result) return next();
+        const patched = result.code
+          .replace(
+            /transport\.connect\(createHMRHandler\(handleMessage\)\);/g,
+            "/* HMR WebSocket disabled in middleware mode */"
+          )
+          .replace(
+            /throw new Error\("send was called before connect"\);/g,
+            "return;"
+          )
+          .replace(
+            /throw new Error\("invoke was called before connect"\);/g,
+            "return;"
+          );
+        res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+        res.setHeader("Cache-Control", "no-store");
+        res.send(patched);
+      } catch (err) {
+        next(err);
+      }
+    });
+
     app.use(vite.middlewares);
   } else {
     const distPath = path.join(process.cwd(), "dist");

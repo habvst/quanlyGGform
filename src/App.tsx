@@ -31,12 +31,15 @@ const FormSettingsModal = lazy(() => import('./components/FormSettingsModal'));
 const ResponsesList = lazy(() => import('./components/ResponsesList'));
 const AppsScriptGuide = lazy(() => import('./components/AppsScriptGuide'));
 const WordToFormCreator = lazy(() => import('./components/WordToFormCreator'));
+const ExamModule = lazy(() => import('./components/exam/ExamModule').then((m) => ({ default: m.ExamModule })));
+const ExamParticipantPortal = lazy(() => import('./components/exam/ExamParticipantPortal').then((m) => ({ default: m.ExamParticipantPortal })));
 
 import {
   FolderSync, ShieldCheck, LogOut, Grid, LayoutDashboard,
   Code2, Sparkles, RefreshCw, AlertCircle, Loader2,
   Activity, Search, X, FileText, Menu, Folder, ChevronRight,
-  PanelLeftClose, PanelLeftOpen, CheckCircle2, Lock, Copy
+  PanelLeftClose, PanelLeftOpen, CheckCircle2, Lock, Copy,
+  GraduationCap
 } from 'lucide-react';
 
 const parseScheduleDate = (localStr?: string, isoStr?: string): Date | null => {
@@ -356,7 +359,7 @@ export default function App() {
   }, [token, selectedFolderId, forms, folderSettings, configFileId]);
 
   // Navigation & View controllers
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'forms' | 'guide' | 'docx'>('forms');
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'forms' | 'exam' | 'guide' | 'docx'>('forms');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [activeFormForResponses, setActiveFormForResponses] = useState<GoogleFormInfo | null>(null);
@@ -1703,7 +1706,25 @@ export default function App() {
     }
   };
 
+  const isParticipantExamMode = useMemo(() => {
+    try {
+      return new URLSearchParams(window.location.search).get('exam') === '1';
+    } catch {
+      return false;
+    }
+  }, []);
+
   const renderAppView = () => {
+    if (isParticipantExamMode) {
+      return (
+        <ErrorBoundary variant="section" sectionName="Phòng thi trực tuyến">
+          <Suspense fallback={<ModuleLoadingFallback label="Đang tải phòng thi trực tuyến..." />}>
+            <ExamParticipantPortal />
+          </Suspense>
+        </ErrorBoundary>
+      );
+    }
+
     if (compatReport.status === 'unsupported') {
       return (
         <div className="min-h-screen bg-[#F8FAFC] flex flex-col">
@@ -2322,6 +2343,27 @@ export default function App() {
                     {forms.length}
                   </span>
                 </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab('exam');
+                    setActiveFormForResponses(null);
+                    setMobileMenuOpen(false);
+                  }}
+                  title="Thi trực tuyến"
+                  className={`w-full min-h-[44px] flex items-center ${sidebarCollapsed ? 'md:justify-center md:px-0 justify-between px-3.5' : 'justify-between px-3.5'} py-2.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
+                    activeTab === 'exam' && !activeFormForResponses
+                      ? 'bg-[#0F766E] text-white'
+                      : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <GraduationCap className="h-4 w-4 shrink-0" />
+                    <span className={`truncate ${sidebarCollapsed ? 'md:hidden' : ''}`}>Thi trực tuyến</span>
+                  </div>
+                  <ChevronRight className={`h-3.5 w-3.5 opacity-60 shrink-0 ${sidebarCollapsed ? 'md:hidden' : ''}`} />
+                </button>
               </nav>
             </div>
 
@@ -2445,6 +2487,7 @@ export default function App() {
                 <span className="text-[#0F766E] font-semibold truncate">
                   {activeTab === 'forms' && 'Hệ thống biểu mẫu'}
                   {activeTab === 'dashboard' && 'Bảng vận hành'}
+                  {activeTab === 'exam' && 'Thi trực tuyến'}
                   {activeTab === 'docx' && 'Tạo Form từ Word'}
                   {activeTab === 'guide' && 'Cấu hình Apps Script'}
                 </span>
@@ -2457,6 +2500,8 @@ export default function App() {
                 ? 'Hồ sơ toàn bộ biểu mẫu khảo sát'
                 : activeTab === 'dashboard'
                 ? 'Thống kê chỉ số vận hành y tế'
+                : activeTab === 'exam'
+                ? 'Chế độ Thi trực tuyến (Online Exam Mode)'
                 : activeTab === 'docx'
                 ? 'Tạo Google Form tự động từ Word'
                 : 'Cấu hình Apps Script Proxy'}
@@ -2752,6 +2797,29 @@ export default function App() {
                           setActiveTab('forms');
                           handleConnectFolder();
                         }}
+                      />
+                    </Suspense>
+                  </ErrorBoundary>
+                </div>
+              )}
+
+              {activeTab === 'exam' && (
+                <div className="text-left">
+                  <ErrorBoundary
+                    variant="section"
+                    sectionName="Thi trực tuyến"
+                    onResetSection={() => setActiveTab('forms')}
+                  >
+                    <Suspense fallback={<ModuleLoadingFallback label="Đang tải module Thi trực tuyến..." />}>
+                      <ExamModule
+                        forms={forms}
+                        token={token || ''}
+                        folderId={selectedFolderId || ''}
+                        folderName={selectedFolderName || ''}
+                        userEmail={user?.email || ''}
+                        globalAppsScriptUrl={globalAppsScriptUrl}
+                        onOpenAppsScriptGuide={() => setActiveTab('guide')}
+                        onToast={showToast}
                       />
                     </Suspense>
                   </ErrorBoundary>

@@ -124,9 +124,10 @@ export interface QuizFormCreationConfig {
   formTitle: string;
   formDescription: string;
   isQuizMode: boolean;
-  quizScoreMode: 'manual' | 'fixed' | 'equal';
+  quizScoreMode: 'manual' | 'fixed' | 'equal' | 'smart';
   fixedPointsValue: number;
   totalQuizPoints: number;
+  smartScoreStrategy?: 'last' | 'first' | 'spread';
   shuffleQuestions: boolean;
   shuffleOptions: boolean;
   requireAllQuestions: boolean;
