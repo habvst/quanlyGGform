@@ -92,10 +92,10 @@ export default function AppsScriptGuide({
           </div>
           <div className="min-w-0">
             <h3 className="font-display font-bold text-base sm:text-lg text-white leading-snug">
-              Đồng bộ tự động Google Apps Script v3.0
+              Đồng bộ tự động Google Apps Script v4.0
             </h3>
             <p className="text-xs text-slate-300 mt-0.5 leading-relaxed">
-              Bao gồm đầy đủ quản lý biểu mẫu, tự động đóng/mở 24/7, chấm điểm &amp; xếp hạng Thi trực tuyến, gửi Gmail TOP 3 và lưu báo cáo PDF lên Drive
+              Bao gồm đầy đủ quản lý biểu mẫu, tự động đóng/mở 24/7, Thi trực tuyến v3.0 và Tự động điền nhiều Form (Batch v4.0)
             </p>
           </div>
         </div>
@@ -262,7 +262,10 @@ export default function AppsScriptGuide({
                       Để lọc phản hồi tức thì khi nộp bài, vào mục <strong className="text-[#2563EB]">Trình kích hoạt (Triggers)</strong> &rarr; Thêm cho hàm <code className="font-mono text-[11px] text-[#172B3A] bg-slate-100 px-1 rounded">onFormSubmitTrigger</code> (Sự kiện: Khi gửi biểu mẫu).
                     </li>
                     <li>
-                      <strong className="text-[#0F766E]">Mới (v3.0 — Thi trực tuyến):</strong> Hệ thống tự tạo 6 tab <code className="font-mono text-[11px] text-[#172B3A] bg-slate-100 px-1 rounded">EXAM_*</code>, tự điều hướng <code className="font-mono text-[11px] text-[#172B3A] bg-slate-100 px-1 rounded">onFormSubmitTrigger</code> sang <code className="font-mono text-[11px] text-[#172B3A] bg-slate-100 px-1 rounded">onExamFormSubmit</code> để chấm điểm &amp; gửi Gmail TOP 3. Lưu ý: Time-driven trigger của Google Apps Script có độ trễ tối đa ~1 phút.
+                      <strong className="text-[#0F766E]">v3.0 — Thi trực tuyến:</strong> Hệ thống tự tạo 6 tab <code className="font-mono text-[11px] text-[#172B3A] bg-slate-100 px-1 rounded">EXAM_*</code>, tự điều hướng <code className="font-mono text-[11px] text-[#172B3A] bg-slate-100 px-1 rounded">onFormSubmitTrigger</code> sang <code className="font-mono text-[11px] text-[#172B3A] bg-slate-100 px-1 rounded">onExamFormSubmit</code> để chấm điểm &amp; gửi Gmail TOP 3.
+                    </li>
+                    <li>
+                      <strong className="text-[#0F766E]">Mới (v4.0 — Tự động điền nhiều Form):</strong> Hỗ trợ 7 tab <code className="font-mono text-[11px] text-[#172B3A] bg-slate-100 px-1 rounded">BATCH_*</code>, gửi biểu mẫu qua <code className="font-mono text-[11px] text-[#172B3A] bg-slate-100 px-1 rounded">FormApp.createResponse()</code>, chống gửi trùng bằng <code className="font-mono text-[11px] text-[#172B3A] bg-slate-100 px-1 rounded">SubmissionKey</code> và chia đợt tự động qua hàm <code className="font-mono text-[11px] text-[#172B3A] bg-slate-100 px-1 rounded">batchScheduledWorker</code>.
                     </li>
                   </ul>
                 </div>

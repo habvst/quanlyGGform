@@ -1016,6 +1016,87 @@ NGUYÊN TẮC BẮT BUỘC:
     }
   });
 
+  // Secured Batch Form Automation Apps Script Action Router (admin-only)
+  const BATCH_ADMIN_ACTIONS = new Set([
+    "batch_init_sheets",
+    "batch_start",
+    "batch_pause",
+    "batch_resume",
+    "batch_stop",
+    "batch_retry_failed",
+    "batch_run_tick",
+    "batch_ensure_trigger",
+  ]);
+
+  app.post("/api/batch/action", async (req, res) => {
+    try {
+      const { url, action, payload } = req.body || {};
+      if (!action || typeof action !== "string" || !BATCH_ADMIN_ACTIONS.has(action)) {
+        return res.status(403).json({ status: "error", error: `Thao tác batch không được phép: ${String(action || "")}` });
+      }
+      if (!url || typeof url !== "string" || !isValidAppsScriptUrl(url.trim())) {
+        return res.status(400).json({
+          status: "error",
+          error: "Địa chỉ Apps Script Web App không hợp lệ.",
+        });
+      }
+
+      const authHeader = String(req.headers.authorization || "");
+      const bearerToken = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+      if (!bearerToken) {
+        return res.status(401).json({
+          status: "error",
+          error: "Thiếu mã xác thực quản trị viên. Vui lòng đăng nhập lại Google.",
+        });
+      }
+      try {
+        const verifyRes = await fetch(
+          `https://www.googleapis.com/oauth2/v3/tokeninfo?access_token=${encodeURIComponent(bearerToken)}`
+        );
+        if (!verifyRes.ok) {
+          return res.status(401).json({
+            status: "error",
+            error: "Phiên xác thực quản trị viên đã hết hạn hoặc không hợp lệ.",
+          });
+        }
+      } catch {
+        return res.status(401).json({
+          status: "error",
+          error: "Không thể xác minh phiên đăng nhập Google.",
+        });
+      }
+
+      // Explicitly exclude any accidental token field from forwarded Apps Script payload
+      const safePayload: Record<string, any> =
+        payload && typeof payload === "object" ? { ...payload } : {};
+      delete safePayload.accessToken;
+      delete safePayload.token;
+      delete safePayload.authorization;
+
+      const upstream = await fetch(url.trim(), {
+        method: "POST",
+        headers: { "Content-Type": "text/plain" },
+        body: JSON.stringify({
+          ...safePayload,
+          action,
+          serverTimestampIso: new Date().toISOString(),
+        }),
+      });
+      const text = await upstream.text();
+      try {
+        return res.json(JSON.parse(text));
+      } catch {
+        return res.status(502).json({
+          status: "error",
+          error: "Phản hồi từ Apps Script không đúng định dạng JSON. Hãy kiểm tra quyền Web App (Anyone) và cập nhật mã v4.0.",
+        });
+      }
+    } catch (error: any) {
+      console.error("[Batch Action Proxy Error]:", error?.message || error);
+      return res.status(500).json({ status: "error", error: error?.message || "Lỗi kết nối máy chủ trung gian." });
+    }
+  });
+
   // Vite middleware development / production
   const isProd = process.env.NODE_ENV === "production";
   if (!isProd) {

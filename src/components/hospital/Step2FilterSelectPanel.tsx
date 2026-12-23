@@ -21,6 +21,7 @@ import {
   RotateCcw,
   Search,
   Square,
+  Trash2,
   UserCheck,
   Users,
   X,
@@ -52,6 +53,8 @@ interface Step2FilterSelectPanelProps {
   selectedOutsideFilterCount: number;
   onBackToStep1: () => void;
   onProceedToStep3: () => void;
+  onRequestDeleteResponses?: (items: NormalizedHospitalResponse[]) => void;
+  isDeleting?: boolean;
 }
 
 function formatResponseTime(r: NormalizedHospitalResponse): string {
@@ -92,6 +95,8 @@ export const Step2FilterSelectPanel: React.FC<Step2FilterSelectPanelProps> = ({
   selectedOutsideFilterCount,
   onBackToStep1,
   onProceedToStep3,
+  onRequestDeleteResponses,
+  isDeleting = false,
 }) => {
   const [pageSize, setPageSize] = useState(25);
   const [currentPage, setCurrentPage] = useState(1);
@@ -664,12 +669,27 @@ export const Step2FilterSelectPanel: React.FC<Step2FilterSelectPanelProps> = ({
             <button
               type="button"
               onClick={clearAllSelection}
-              disabled={selectedUids.size === 0}
+              disabled={selectedUids.size === 0 || isDeleting}
               className="min-h-[34px] px-3 py-1 rounded-lg border border-slate-200 text-slate-600 hover:text-red-600 hover:border-red-200 font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
             >
               <Square className="h-3.5 w-3.5" />
               <span>Bỏ chọn tất cả</span>
             </button>
+            {onRequestDeleteResponses && (
+              <button
+                type="button"
+                onClick={() => {
+                  const toDelete = filteredResponses.filter((r) => selectedUids.has(r.uid));
+                  if (toDelete.length > 0) onRequestDeleteResponses(toDelete);
+                }}
+                disabled={selectedInFilterCount === 0 || isDeleting}
+                className="min-h-[34px] px-3 py-1 rounded-lg bg-red-600 hover:bg-red-700 text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:bg-slate-200 disabled:text-slate-400 disabled:cursor-not-allowed shadow-xs"
+                title="Xóa vĩnh viễn các phản hồi đang được tích chọn trong kết quả lọc hiện tại"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>Xóa đã chọn ({selectedInFilterCount})</span>
+              </button>
+            )}
           </div>
 
           <div className="flex items-center gap-2 text-[#64748B] shrink-0">
@@ -712,7 +732,7 @@ export const Step2FilterSelectPanel: React.FC<Step2FilterSelectPanelProps> = ({
                 <th className="py-2.5 px-3 w-36">Người đánh giá</th>
                 <th className="py-2.5 px-3 w-36">Người được ĐG</th>
                 <th className="py-2.5 px-3">Nội dung</th>
-                <th className="py-2.5 px-3 w-20 text-center">Chi tiết</th>
+                <th className="py-2.5 px-3 w-28 text-center">Thao tác</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -772,14 +792,28 @@ export const Step2FilterSelectPanel: React.FC<Step2FilterSelectPanelProps> = ({
                         </span>
                       </td>
                       <td className="py-2.5 px-3 text-center">
-                        <button
-                          type="button"
-                          onClick={() => setDetailItem(r)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 hover:border-[#0F766E] hover:text-[#0F766E] font-semibold cursor-pointer"
-                        >
-                          <Eye className="h-3.5 w-3.5" />
-                          <span>Xem</span>
-                        </button>
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setDetailItem(r)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 hover:border-[#0F766E] hover:text-[#0F766E] font-semibold cursor-pointer"
+                            title="Xem chi tiết phản hồi"
+                          >
+                            <Eye className="h-3.5 w-3.5" />
+                            <span>Xem</span>
+                          </button>
+                          {onRequestDeleteResponses && (
+                            <button
+                              type="button"
+                              disabled={isDeleting}
+                              onClick={() => onRequestDeleteResponses([r])}
+                              className="inline-flex items-center justify-center p-1.5 rounded-lg border border-slate-200 text-slate-400 hover:text-red-600 hover:border-red-200 hover:bg-red-50 cursor-pointer disabled:opacity-40"
+                              title="Xóa phản hồi này"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   );

@@ -27,9 +27,15 @@ import {
   HospitalChartId,
   HospitalDataset,
   HospitalReportConfig,
+  NormalizedHospitalResponse,
   SavedHospitalReport,
   TrendGranularity,
 } from '../../lib/hospitalAnalyticsTypes';
+import {
+  BatchDeleteProgress,
+  BatchDeleteReport,
+  executeBatchDeleteResponses,
+} from '../../lib/batchDeleteResponses';
 import { exportChartSvgToPngDataUrl } from '../../lib/chartExport';
 import {
   exportHospitalReportDocx,
@@ -43,6 +49,10 @@ import Step3ReportBuilderPanel, {
   REPORT_CONTENT_OPTIONS,
   REPORT_TYPE_OPTIONS,
 } from './Step3ReportBuilderPanel';
+import {
+  BatchDeleteConfirmModal,
+  BatchDeleteResultModal,
+} from './BatchDeleteModals';
 
 const SAVED_REPORTS_KEY = 'medform_hospital_reports_v1';
 const REPORT_CONFIG_KEY = 'medform_hospital_report_config_v1';
@@ -53,6 +63,8 @@ interface HospitalAnalyticsPanelProps {
   folderName: string;
   knownFolders?: DriveFolder[];
   fallbackForms: GoogleFormInfo[];
+  globalAppsScriptUrl?: string;
+  onResponsesDeleted?: (deletedByForm: Record<string, number>) => void;
 }
 
 function buildFallbackDataset(
@@ -125,6 +137,8 @@ export const HospitalAnalyticsPanel: React.FC<HospitalAnalyticsPanelProps> = ({
   folderName,
   knownFolders,
   fallbackForms,
+  globalAppsScriptUrl,
+  onResponsesDeleted,
 }) => {
   // Active 3-step workflow state
   const [activeStep, setActiveStep] = useState<WorkflowStep>(1);
@@ -163,6 +177,12 @@ export const HospitalAnalyticsPanel: React.FC<HospitalAnalyticsPanelProps> = ({
     sortOrder: 'desc',
   });
   const [selectedUids, setSelectedUids] = useState<Set<string>>(new Set());
+
+  // ---------- Batch Deletion State (Step 2) ----------
+  const [pendingDeleteItems, setPendingDeleteItems] = useState<NormalizedHospitalResponse[] | null>(null);
+  const [isDeletingBatch, setIsDeletingBatch] = useState(false);
+  const [deleteProgress, setDeleteProgress] = useState<BatchDeleteProgress | null>(null);
+  const [deleteReport, setDeleteReport] = useState<BatchDeleteReport | null>(null);
 
   // ---------- STEP 3: Report builder & AI ----------
   const [selectedReportTypes, setSelectedReportTypes] = useState<string[]>(['comprehensive', 'quality_overall']);
@@ -872,6 +892,109 @@ export const HospitalAnalyticsPanel: React.FC<HospitalAnalyticsPanelProps> = ({
           selectedOutsideFilterCount={selectedOutsideFilterCount}
           onBackToStep1={() => setActiveStep(1)}
           onProceedToStep3={() => canEnterStep3 && setActiveStep(3)}
+          isDeleting={isDeletingBatch}
+          onRequestDeleteResponses={(items) => {
+            if (!token) {
+              setScanError('Vui lòng đăng nhập Google để thực hiện xóa phản hồi.');
+              return;
+            }
+            setPendingDeleteItems(items);
+          }}
+        />
+      )}
+
+      {/* Batch Delete Confirmation Modal */}
+      {pendingDeleteItems && pendingDeleteItems.length > 0 && (
+        <BatchDeleteConfirmModal
+          items={pendingDeleteItems}
+          hiddenOutsideFilterCount={selectedOutsideFilterCount}
+          appsScriptConfigured={Boolean(globalAppsScriptUrl)}
+          isDeleting={isDeletingBatch}
+          progress={deleteProgress}
+          onCancel={() => {
+            if (!isDeletingBatch) setPendingDeleteItems(null);
+          }}
+          onConfirm={async () => {
+            if (!token || !dataset || isDeletingBatch) return;
+            setIsDeletingBatch(true);
+            setDeleteProgress(null);
+            try {
+              const report = await executeBatchDeleteResponses({
+                token,
+                items: pendingDeleteItems,
+                datasetForms: dataset.forms,
+                appsScriptUrl: globalAppsScriptUrl,
+                onProgress: (p) => setDeleteProgress(p),
+              });
+
+              if (report.deletedUids.length > 0) {
+                const deletedSet = new Set(report.deletedUids);
+                setCollectedSummary((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        validResponses: prev.validResponses.filter((r) => !deletedSet.has(r.uid)),
+                      }
+                    : prev
+                );
+                setSelectedUids((prev) => {
+                  const next = new Set(prev);
+                  deletedSet.forEach((uid) => next.delete(uid));
+                  return next;
+                });
+                setDataset((prev) => {
+                  if (!prev) return prev;
+                  return {
+                    ...prev,
+                    forms: prev.forms.map((f) => {
+                      const removedCount = report.deletedByForm[f.formId] || 0;
+                      if (removedCount === 0) return f;
+                      const deletedIdsForForm = new Set(
+                        pendingDeleteItems
+                          .filter((it) => it.formId === f.formId && deletedSet.has(it.uid))
+                          .map((it) => it.responseId)
+                      );
+                      const keepIndices: number[] = [];
+                      f.responseIds.forEach((rid, i) => {
+                        if (!deletedIdsForForm.has(rid)) keepIndices.push(i);
+                      });
+                      return {
+                        ...f,
+                        rows: keepIndices.map((i) => f.rows[i]),
+                        responseIds: keepIndices.map((i) => f.responseIds[i]),
+                        rawResponseCount: Math.max(0, f.rawResponseCount - removedCount),
+                      };
+                    }),
+                    totalRawResponses: Math.max(0, prev.totalRawResponses - report.deletedUids.length),
+                  };
+                });
+                setAiAnalysis(null);
+                onResponsesDeleted?.(report.deletedByForm);
+              }
+
+              setPendingDeleteItems(null);
+              setDeleteReport(report);
+              setStatusNotice(
+                report.totalFailed === 0
+                  ? `Đã xóa thành công ${report.deletedUids.length} phản hồi từ ${report.formSummaries.length} biểu mẫu.`
+                  : `Hoàn tất xóa: thành công ${report.deletedUids.length}, thất bại/bỏ qua ${report.totalFailed} phản hồi.`
+              );
+            } catch (err: any) {
+              setScanError(err?.message || 'Đã xảy ra lỗi trong quá trình xóa phản hồi.');
+              setPendingDeleteItems(null);
+            } finally {
+              setIsDeletingBatch(false);
+              setDeleteProgress(null);
+            }
+          }}
+        />
+      )}
+
+      {/* Batch Delete Result Table Modal */}
+      {deleteReport && (
+        <BatchDeleteResultModal
+          report={deleteReport}
+          onClose={() => setDeleteReport(null)}
         />
       )}
 

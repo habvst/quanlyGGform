@@ -41,6 +41,8 @@ interface DashboardProps {
   notifications: SystemNotification[];
   onMarkNotificationRead: (id: string) => void;
   onClearNotifications: () => void;
+  globalAppsScriptUrl?: string;
+  onResponsesDeleted?: (deletedByForm: Record<string, number>) => void;
 }
 
 type DashboardSubView = 'overview' | 'hospital-ai';
@@ -54,6 +56,8 @@ export default function Dashboard({
   notifications,
   onMarkNotificationRead,
   onClearNotifications,
+  globalAppsScriptUrl,
+  onResponsesDeleted,
 }: DashboardProps) {
   const [subView, setSubView] = useState<DashboardSubView>('overview');
   const totalResponses = forms.reduce((acc, f) => acc + f.responsesCount, 0);
@@ -217,6 +221,8 @@ export default function Dashboard({
               folderName={folderName}
               knownFolders={knownFolders}
               fallbackForms={forms}
+              globalAppsScriptUrl={globalAppsScriptUrl}
+              onResponsesDeleted={onResponsesDeleted}
             />
           </Suspense>
         </ErrorBoundary>

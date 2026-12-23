@@ -33,13 +33,14 @@ const AppsScriptGuide = lazy(() => import('./components/AppsScriptGuide'));
 const WordToFormCreator = lazy(() => import('./components/WordToFormCreator'));
 const ExamModule = lazy(() => import('./components/exam/ExamModule').then((m) => ({ default: m.ExamModule })));
 const ExamParticipantPortal = lazy(() => import('./components/exam/ExamParticipantPortal').then((m) => ({ default: m.ExamParticipantPortal })));
+const BatchAutomationModule = lazy(() => import('./components/batch/BatchAutomationModule').then((m) => ({ default: m.BatchAutomationModule })));
 
 import {
   FolderSync, ShieldCheck, LogOut, Grid, LayoutDashboard,
   Code2, Sparkles, RefreshCw, AlertCircle, Loader2,
   Activity, Search, X, FileText, Menu, Folder, ChevronRight,
   PanelLeftClose, PanelLeftOpen, CheckCircle2, Lock, Copy,
-  GraduationCap
+  GraduationCap, Workflow
 } from 'lucide-react';
 
 const parseScheduleDate = (localStr?: string, isoStr?: string): Date | null => {
@@ -359,7 +360,7 @@ export default function App() {
   }, [token, selectedFolderId, forms, folderSettings, configFileId]);
 
   // Navigation & View controllers
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'forms' | 'exam' | 'guide' | 'docx'>('forms');
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'forms' | 'exam' | 'batch' | 'guide' | 'docx'>('forms');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [activeFormForResponses, setActiveFormForResponses] = useState<GoogleFormInfo | null>(null);
@@ -2398,6 +2399,27 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => {
+                    setActiveTab('batch');
+                    setActiveFormForResponses(null);
+                    setMobileMenuOpen(false);
+                  }}
+                  title="Tự động điền nhiều Form"
+                  className={`w-full min-h-[44px] flex items-center ${sidebarCollapsed ? 'md:justify-center md:px-0 justify-between px-3.5' : 'justify-between px-3.5'} py-2.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
+                    activeTab === 'batch' && !activeFormForResponses
+                      ? 'bg-[#0F766E] text-white'
+                      : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <Workflow className="h-4 w-4 shrink-0" />
+                    <span className={`truncate ${sidebarCollapsed ? 'md:hidden' : ''}`}>Tự động điền nhiều Form</span>
+                  </div>
+                  <ChevronRight className={`h-3.5 w-3.5 opacity-60 shrink-0 ${sidebarCollapsed ? 'md:hidden' : ''}`} />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
                     setActiveTab('guide');
                     setActiveFormForResponses(null);
                     setMobileMenuOpen(false);
@@ -2488,6 +2510,7 @@ export default function App() {
                   {activeTab === 'forms' && 'Hệ thống biểu mẫu'}
                   {activeTab === 'dashboard' && 'Bảng vận hành'}
                   {activeTab === 'exam' && 'Thi trực tuyến'}
+                  {activeTab === 'batch' && 'Tự động điền nhiều Form'}
                   {activeTab === 'docx' && 'Tạo Form từ Word'}
                   {activeTab === 'guide' && 'Cấu hình Apps Script'}
                 </span>
@@ -2502,6 +2525,8 @@ export default function App() {
                 ? 'Thống kê chỉ số vận hành y tế'
                 : activeTab === 'exam'
                 ? 'Chế độ Thi trực tuyến (Online Exam Mode)'
+                : activeTab === 'batch'
+                ? 'Tự động điền nhiều biểu mẫu liên tiếp'
                 : activeTab === 'docx'
                 ? 'Tạo Google Form tự động từ Word'
                 : 'Cấu hình Apps Script Proxy'}
@@ -2754,6 +2779,16 @@ export default function App() {
                         setNotifications(prev => prev.map(n => n.id === id ? { ...n, read: true } : n));
                       }}
                       onClearNotifications={() => setNotifications([])}
+                      globalAppsScriptUrl={globalAppsScriptUrl}
+                      onResponsesDeleted={(deletedByForm) => {
+                        setForms((prev) =>
+                          prev.map((f) => {
+                            const dec = deletedByForm[f.id] || 0;
+                            if (dec <= 0) return f;
+                            return { ...f, responsesCount: Math.max(0, f.responsesCount - dec) };
+                          })
+                        );
+                      }}
                     />
                   </Suspense>
                 </ErrorBoundary>
@@ -2820,6 +2855,28 @@ export default function App() {
                         globalAppsScriptUrl={globalAppsScriptUrl}
                         onOpenAppsScriptGuide={() => setActiveTab('guide')}
                         onToast={showToast}
+                      />
+                    </Suspense>
+                  </ErrorBoundary>
+                </div>
+              )}
+
+              {activeTab === 'batch' && (
+                <div className="text-left">
+                  <ErrorBoundary
+                    variant="section"
+                    sectionName="Tự động điền nhiều Form"
+                    onResetSection={() => setActiveTab('forms')}
+                  >
+                    <Suspense fallback={<ModuleLoadingFallback label="Đang tải module Tự động điền nhiều Form..." />}>
+                      <BatchAutomationModule
+                        token={token || ''}
+                        folderId={selectedFolderId || ''}
+                        folderName={selectedFolderName || ''}
+                        forms={forms}
+                        globalAppsScriptUrl={globalAppsScriptUrl}
+                        onNotify={showToast}
+                        onOpenAppsScriptGuide={() => setActiveTab('guide')}
                       />
                     </Suspense>
                   </ErrorBoundary>

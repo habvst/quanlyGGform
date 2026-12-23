@@ -4,11 +4,12 @@
  */
 
 /**
- * Generates the unified Google Apps Script v3.0 code containing:
+ * Generates the unified Google Apps Script v4.0 code containing:
  *  - Original MEDFORM OS Form Manager automation (100% preserved)
- *  - Complete Online Exam Mode automation engine (24/7 triggers, FormApp control,
- *    6-sheet structured storage, LockService, deduplication, Gmail TOP 3 alerts,
- *    PDF report generation & Drive archival, and full doPost API router).
+ *  - Complete Online Exam Mode v3.0 automation engine (100% preserved)
+ *  - Batch Form Automation v4.0 engine (7 BATCH_* tabs, FormApp.createResponse,
+ *    LockService, SubmissionKey deduplication, Quiz score read-back, and
+ *    chunked time-driven trigger execution respecting Google's 6-min limit).
  */
 export function buildUnifiedAppsScriptCode(folderId: string, folderName: string): string {
   const safeFolderId = (folderId || '').replace(/"/g, '\\"');
@@ -16,7 +17,7 @@ export function buildUnifiedAppsScriptCode(folderId: string, folderName: string)
 
   return `/**
  * ============================================================================
- * MEDFORM OS v3.0 - QUẢN LÝ BIỂU MẪU & HỆ THỐNG THI TRỰC TUYẾN 24/7
+ * MEDFORM OS v4.0 - BIỂU MẪU, THI TRỰC TUYẾN 24/7 & TỰ ĐỘNG ĐIỀN NHIỀU FORM
  * Thư mục liên kết: "${safeFolderName}"
  * ID thư mục: "${safeFolderId}"
  * Múi giờ chuẩn: Asia/Ho_Chi_Minh (UTC+7)
@@ -1169,6 +1170,537 @@ function retryFailedReport(examId, spreadsheetId, reportId) {
 }
 
 // ============================================================================
+// PHẦN 2.5: MODULE TỰ ĐỘNG ĐIỀN & GỬI NHIỀU GOOGLE FORM (BATCH v4.0)
+// ============================================================================
+
+const BATCH_REGISTRY_PROP_KEY = "MEDFORM_BATCH_REGISTRY_JSON";
+const BATCH_TABS = {
+  CAMPAIGNS: "BATCH_CAMPAIGNS",
+  FORMS: "BATCH_FORMS",
+  FIELDS: "BATCH_FIELDS",
+  FIELD_VALUES: "BATCH_FIELD_VALUES",
+  SCHEDULES: "BATCH_SCHEDULES",
+  RESPONSES: "BATCH_RESPONSES",
+  LOGS: "BATCH_LOGS"
+};
+
+const BATCH_HEADERS = {
+  BATCH_CAMPAIGNS: ["CampaignID", "CampaignName", "Status", "Mode", "CreatedAt", "UpdatedAt", "StartTimeLocal", "EstimatedEndLocal", "TotalForms", "TotalPlanned", "CompletedCount", "FailedCount", "SpreadsheetID", "ConfigJSON"],
+  BATCH_FORMS: ["CampaignID", "FormOrder", "FormID", "FormTitle", "IsAccepting", "IsQuiz", "TotalQuestions", "GradedQuestions", "MaxScore", "TargetCount", "MinGapDays", "ScoreTargetEnabled", "MinScore", "MaxScoreTarget", "CompletedCount", "FailedCount"],
+  BATCH_FIELDS: ["CampaignID", "FieldKey", "DisplayTitle", "FieldType", "FormsCount", "FormIDsJSON", "MemberQuestionsJSON", "IsConfirmed"],
+  BATCH_FIELD_VALUES: ["CampaignID", "FieldKey", "InputMode", "RawText", "ParsedValuesJSON", "DateStart", "DateEnd", "TimeStart", "TimeEnd"],
+  BATCH_SCHEDULES: ["SubmissionKey", "CampaignID", "GlobalIndex", "FormID", "FormTitle", "FormSubmissionIndex", "PlannedIso", "PlannedDateLocal", "PlannedTimeLocal", "Status", "RetryCount", "ProjectedScore", "FieldValuesJSON", "QuizAnswersJSON", "ResponseID", "ActualScore", "ScoreStatus", "ErrorMessage", "SubmittedAt"],
+  BATCH_RESPONSES: ["SubmissionKey", "CampaignID", "SubmittedAt", "FormID", "FormTitle", "FormSubmissionIndex", "ResponseID", "ValuesSummary", "ProjectedScore", "ActualScore", "ScoreStatus", "Status", "ErrorMessage"],
+  BATCH_LOGS: ["LogID", "CampaignID", "Timestamp", "Level", "FormID", "SubmissionKey", "Message"]
+};
+
+function initBatchSheets_(spreadsheetId) {
+  if (!spreadsheetId) throw new Error("Thiếu spreadsheetId cho chiến dịch Batch.");
+  const ss = SpreadsheetApp.openById(spreadsheetId);
+  Object.keys(BATCH_TABS).forEach(function(k) {
+    const tabName = BATCH_TABS[k];
+    let sheet = ss.getSheetByName(tabName);
+    if (!sheet) {
+      sheet = ss.insertSheet(tabName);
+      sheet.getRange(1, 1, 1, BATCH_HEADERS[tabName].length).setValues([BATCH_HEADERS[tabName]]);
+    } else if (sheet.getLastRow() === 0) {
+      sheet.getRange(1, 1, 1, BATCH_HEADERS[tabName].length).setValues([BATCH_HEADERS[tabName]]);
+    }
+  });
+  return ss;
+}
+
+function appendBatchLog_(ss, campaignId, level, formId, submissionKey, message) {
+  try {
+    const sheet = ss.getSheetByName(BATCH_TABS.LOGS);
+    if (!sheet) return;
+    const logId = "BL_" + Date.now() + "_" + Math.floor(Math.random() * 1000);
+    sheet.appendRow([logId, campaignId || "", new Date().toISOString(), level || "info", formId || "", submissionKey || "", String(message || "").slice(0, 1000)]);
+  } catch (e) {
+    // ignore logging failure
+  }
+}
+
+function registerBatchSpreadsheet_(spreadsheetId) {
+  try {
+    const props = PropertiesService.getScriptProperties();
+    let list = [];
+    try { list = JSON.parse(props.getProperty(BATCH_REGISTRY_PROP_KEY) || "[]"); } catch (e) { list = []; }
+    if (list.indexOf(spreadsheetId) === -1) {
+      list.unshift(spreadsheetId);
+      props.setProperty(BATCH_REGISTRY_PROP_KEY, JSON.stringify(list.slice(0, 15)));
+    }
+  } catch (e) {}
+}
+
+function ensureBatchTimeTrigger_() {
+  try {
+    const triggers = ScriptApp.getProjectTriggers();
+    const exists = triggers.some(function(t) { return t.getHandlerFunction() === "batchScheduledWorker"; });
+    if (!exists) {
+      ScriptApp.newTrigger("batchScheduledWorker").timeBased().everyMinutes(1).create();
+      return { triggerActive: true, created: true };
+    }
+    return { triggerActive: true, created: false };
+  } catch (err) {
+    return { triggerActive: false, created: false, message: err.toString() };
+  }
+}
+
+function setBatchCampaignStatus_(spreadsheetId, campaignId, nextStatus, note) {
+  const ss = initBatchSheets_(spreadsheetId);
+  const sheet = ss.getSheetByName(BATCH_TABS.CAMPAIGNS);
+  const lastRow = sheet.getLastRow();
+  if (lastRow < 2) throw new Error("Không tìm thấy bản ghi chiến dịch trong BATCH_CAMPAIGNS.");
+  const values = sheet.getRange(2, 1, lastRow - 1, 14).getValues();
+  let updated = false;
+  for (let i = 0; i < values.length; i++) {
+    if (String(values[i][0]) === String(campaignId) || values.length === 1) {
+      sheet.getRange(i + 2, 3).setValue(nextStatus);
+      sheet.getRange(i + 2, 6).setValue(new Date().toISOString());
+      try {
+        const cfg = JSON.parse(values[i][13] || "{}");
+        cfg.status = nextStatus;
+        cfg.updatedAt = new Date().toISOString();
+        sheet.getRange(i + 2, 14).setValue(JSON.stringify(cfg));
+      } catch (e) {}
+      updated = true;
+      break;
+    }
+  }
+  if (!updated) throw new Error("Không khớp CampaignID: " + campaignId);
+  if (nextStatus === "running") registerBatchSpreadsheet_(spreadsheetId);
+  appendBatchLog_(ss, campaignId, "info", "", "", note || ("Chuyển trạng thái chiến dịch sang: " + nextStatus));
+  return { status: "success", campaignStatus: nextStatus };
+}
+
+function retryBatchFailed_(spreadsheetId, campaignId) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    const ss = initBatchSheets_(spreadsheetId);
+    const schedSheet = ss.getSheetByName(BATCH_TABS.SCHEDULES);
+    const lastRow = schedSheet.getLastRow();
+    let resetCount = 0;
+    if (lastRow >= 2) {
+      const data = schedSheet.getRange(2, 1, lastRow - 1, 19).getValues();
+      for (let i = 0; i < data.length; i++) {
+        if (String(data[i][1]) === String(campaignId) && String(data[i][9]) === "failed") {
+          schedSheet.getRange(i + 2, 10).setValue("pending");
+          schedSheet.getRange(i + 2, 18).setValue("");
+          resetCount++;
+        }
+      }
+    }
+    if (resetCount > 0) {
+      setBatchCampaignStatus_(spreadsheetId, campaignId, "running", "Đưa " + resetCount + " lượt thất bại trở lại hàng chờ.");
+      ensureBatchTimeTrigger_();
+    }
+    return { status: "success", resetCount: resetCount };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function buildItemResponseValue_(item, rawValue, quizOptions) {
+  const type = item.getType();
+  // Quiz question answers (array of option strings)
+  if (Array.isArray(quizOptions) && quizOptions.length > 0) {
+    if (type === FormApp.ItemType.MULTIPLE_CHOICE) {
+      return item.asMultipleChoiceItem().createResponse(String(quizOptions[0]));
+    }
+    if (type === FormApp.ItemType.LIST) {
+      return item.asListItem().createResponse(String(quizOptions[0]));
+    }
+    if (type === FormApp.ItemType.CHECKBOX) {
+      return item.asCheckboxItem().createResponse(quizOptions.map(String));
+    }
+  }
+  if (rawValue === undefined || rawValue === null || String(rawValue).trim() === "") return null;
+  const valStr = String(rawValue).trim();
+
+  if (type === FormApp.ItemType.TEXT) return item.asTextItem().createResponse(valStr);
+  if (type === FormApp.ItemType.PARAGRAPH_TEXT) return item.asParagraphTextItem().createResponse(valStr);
+  if (type === FormApp.ItemType.MULTIPLE_CHOICE) return item.asMultipleChoiceItem().createResponse(valStr);
+  if (type === FormApp.ItemType.LIST) return item.asListItem().createResponse(valStr);
+  if (type === FormApp.ItemType.CHECKBOX) {
+    let arr = [valStr];
+    try {
+      const parsed = JSON.parse(valStr);
+      if (Array.isArray(parsed)) arr = parsed.map(String);
+    } catch (e) {
+      if (valStr.indexOf(",") !== -1) arr = valStr.split(",").map(function(s) { return s.trim(); }).filter(Boolean);
+    }
+    return item.asCheckboxItem().createResponse(arr);
+  }
+  if (type === FormApp.ItemType.SCALE) {
+    const num = Math.round(Number(valStr));
+    if (!isNaN(num)) return item.asScaleItem().createResponse(num);
+    return null;
+  }
+  if (type === FormApp.ItemType.DATE) {
+    const parts = valStr.match(/^(\\d{4})-(\\d{2})-(\\d{2})/);
+    if (parts) {
+      const d = new Date(Number(parts[1]), Number(parts[2]) - 1, Number(parts[3]));
+      return item.asDateItem().createResponse(d);
+    }
+    return null;
+  }
+  if (type === FormApp.ItemType.DATETIME) {
+    const m = valStr.match(/^(\\d{4})-(\\d{2})-(\\d{2})(?:[ T](\\d{1,2}):(\\d{2}))?/);
+    if (m) {
+      const dt = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4] || 0), Number(m[5] || 0));
+      return item.asDateTimeItem().createResponse(dt);
+    }
+    return null;
+  }
+  if (type === FormApp.ItemType.TIME) {
+    const tm = valStr.match(/^(\\d{1,2}):(\\d{2})/);
+    if (tm) {
+      return item.asTimeItem().createResponse(Number(tm[1]), Number(tm[2]));
+    }
+    return null;
+  }
+  return null;
+}
+
+function normalizeBatchTitle_(raw) {
+  return String(raw || "")
+    .normalize("NFC")
+    .trim()
+    .toLowerCase()
+    .replace(/\\s+/g, " ")
+    .replace(/[:?.!;,]+$/g, "")
+    .trim();
+}
+
+function addIdVariants_(mapObj, rawId, value) {
+  if (rawId === undefined || rawId === null || rawId === "") return;
+  const s = String(rawId).trim();
+  mapObj[s] = value;
+  // Google Forms REST API v1 returns hex itemId/questionId while FormApp uses decimal integer item.getId()
+  if (/^[0-9a-fA-F]+$/.test(s)) {
+    const dec = parseInt(s, 16);
+    if (!isNaN(dec) && isFinite(dec)) {
+      mapObj[String(dec)] = value;
+    }
+  }
+}
+
+function submitSingleBatchRow_(formId, fieldValuesMap, quizAnswersMap, fieldByTitleMap, quizByTitleMap) {
+  const form = FormApp.openById(formId);
+  if (!form.isAcceptingResponses()) {
+    throw new Error("Biểu mẫu hiện đang ngừng nhận phản hồi.");
+  }
+  const formResponse = form.createResponse();
+  const items = form.getItems();
+  let attachedCount = 0;
+  let itemErrors = [];
+
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    const idStr = String(item.getId());
+    const normTitle = normalizeBatchTitle_(item.getTitle());
+    const qVal =
+      fieldValuesMap && fieldValuesMap[idStr] !== undefined
+        ? fieldValuesMap[idStr]
+        : (fieldByTitleMap && fieldByTitleMap[normTitle] !== undefined ? fieldByTitleMap[normTitle] : null);
+    const quizVal =
+      quizAnswersMap && quizAnswersMap[idStr] !== undefined
+        ? quizAnswersMap[idStr]
+        : (quizByTitleMap && quizByTitleMap[normTitle] !== undefined ? quizByTitleMap[normTitle] : null);
+
+    if (qVal === null && (!Array.isArray(quizVal) || quizVal.length === 0)) continue;
+
+    try {
+      const ir = buildItemResponseValue_(item, qVal, quizVal);
+      if (ir) {
+        formResponse.withItemResponse(ir);
+        attachedCount++;
+      }
+    } catch (itemErr) {
+      itemErrors.push(item.getTitle() + ": " + itemErr.toString());
+    }
+  }
+
+  if (itemErrors.length > 0) {
+    throw new Error("Lỗi gán giá trị câu hỏi — " + itemErrors.slice(0, 3).join("; "));
+  }
+  if (attachedCount === 0 && (Object.keys(fieldValuesMap || {}).length > 0 || Object.keys(quizAnswersMap || {}).length > 0)) {
+    throw new Error("Không khớp được câu hỏi nào giữa Google Forms API và FormApp (kiểm tra ID/tiêu đề biểu mẫu).");
+  }
+
+  const submitted = formResponse.submit();
+  const responseId = submitted.getId();
+  let actualScore = null;
+  let scoreStatus = form.isQuiz() ? "unknown" : "not_quiz";
+
+  if (form.isQuiz()) {
+    try {
+      const saved = form.getResponse(responseId);
+      const gradables = saved.getGradableItemResponses();
+      let sum = 0;
+      let hasManual = false;
+      for (let g = 0; g < gradables.length; g++) {
+        const sc = gradables[g].getScore();
+        if (sc === null || sc === undefined) hasManual = true;
+        else sum += Number(sc);
+      }
+      if (gradables.length > 0) {
+        actualScore = Math.round(sum * 100) / 100;
+        scoreStatus = hasManual ? "manual_review" : "auto_graded";
+      }
+    } catch (scoreErr) {
+      scoreStatus = "unknown";
+    }
+  }
+
+  return {
+    responseId: responseId,
+    attachedCount: attachedCount,
+    actualScore: actualScore,
+    scoreStatus: scoreStatus
+  };
+}
+
+function batchRunTick_(spreadsheetId, campaignId, maxItemsPerTick) {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(10000)) {
+    return { status: "success", processed: 0, message: "Đang có tiến trình khác xử lý." };
+  }
+
+  const startedMs = Date.now();
+  const maxRunMs = 4 * 60 * 1000; // Safe buffer under Apps Script 6-minute execution cap
+  const maxCount = Math.max(1, Math.min(20, Number(maxItemsPerTick || 5)));
+
+  try {
+    const ss = initBatchSheets_(spreadsheetId);
+    const campSheet = ss.getSheetByName(BATCH_TABS.CAMPAIGNS);
+    if (campSheet.getLastRow() < 2) return { status: "success", processed: 0, message: "Chưa có chiến dịch." };
+
+    const campRows = campSheet.getRange(2, 1, campSheet.getLastRow() - 1, 14).getValues();
+    let campRowIdx = -1;
+    let campCfg = null;
+    let campStatus = "";
+    for (let i = 0; i < campRows.length; i++) {
+      if (!campaignId || String(campRows[i][0]) === String(campaignId)) {
+        campRowIdx = i + 2;
+        campStatus = String(campRows[i][2]);
+        campaignId = String(campRows[i][0]);
+        try { campCfg = JSON.parse(campRows[i][13] || "{}"); } catch (e) { campCfg = {}; }
+        break;
+      }
+    }
+
+    if (campRowIdx === -1 || campStatus !== "running") {
+      return { status: "success", processed: 0, campaignStatus: campStatus };
+    }
+
+    // Build lookup map from BATCH_FIELDS (both Nhóm A and Nhóm B QUIZ_B) for hex itemId/questionId -> FormApp decimal ID + title fallback
+    const questionMetaLookup = {};
+    const fieldsSheet = ss.getSheetByName(BATCH_TABS.FIELDS);
+    if (fieldsSheet && fieldsSheet.getLastRow() >= 2) {
+      const fRows = fieldsSheet.getRange(2, 1, fieldsSheet.getLastRow() - 1, 8).getValues();
+      for (let i = 0; i < fRows.length; i++) {
+        try {
+          const members = JSON.parse(fRows[i][6] || "[]");
+          members.forEach(function(m) {
+            if (m.formId && m.questionId) {
+              questionMetaLookup[String(m.formId) + "::" + String(m.questionId)] = {
+                itemId: String(m.itemId || ""),
+                title: String(m.originalTitle || "")
+              };
+            }
+          });
+        } catch (e) {}
+      }
+    }
+
+    // Read existing completed SubmissionKeys in BATCH_RESPONSES for strict idempotency
+    const respSheet = ss.getSheetByName(BATCH_TABS.RESPONSES);
+    const doneKeys = {};
+    if (respSheet && respSheet.getLastRow() >= 2) {
+      const rKeys = respSheet.getRange(2, 1, respSheet.getLastRow() - 1, 12).getValues();
+      for (let i = 0; i < rKeys.length; i++) {
+        if (String(rKeys[i][11]) === "completed") doneKeys[String(rKeys[i][0])] = true;
+      }
+    }
+
+    const schedSheet = ss.getSheetByName(BATCH_TABS.SCHEDULES);
+    if (schedSheet.getLastRow() < 2) return { status: "success", processed: 0 };
+    const rows = schedSheet.getRange(2, 1, schedSheet.getLastRow() - 1, 19).getValues();
+
+    const nowMs = Date.now();
+    let processed = 0;
+    let succeeded = 0;
+    let failed = 0;
+    let remainingPending = 0;
+
+    for (let i = 0; i < rows.length; i++) {
+      if (String(rows[i][1]) !== String(campaignId)) continue;
+      const st = String(rows[i][9]);
+      if (st !== "pending") continue;
+      remainingPending++;
+
+      const plannedIso = String(rows[i][6] || "");
+      const plannedMs = plannedIso ? new Date(plannedIso).getTime() : 0;
+      const runNowMode = campCfg && campCfg.mode === "run_now";
+      if (!runNowMode && plannedMs > nowMs) continue;
+
+      if (processed >= maxCount || (Date.now() - startedMs) > maxRunMs) continue;
+
+      const subKey = String(rows[i][0]);
+      if (doneKeys[subKey]) {
+        schedSheet.getRange(i + 2, 10).setValue("completed");
+        remainingPending--;
+        continue;
+      }
+
+      const formId = String(rows[i][3]);
+      const formTitle = String(rows[i][4]);
+      const formSubIdx = Number(rows[i][5] || 1);
+      const projectedScore = rows[i][11] === "" ? null : Number(rows[i][11]);
+      let rawFieldMap = {};
+      let rawQuizMap = {};
+      try { rawFieldMap = JSON.parse(rows[i][12] || "{}"); } catch (e) {}
+      try { rawQuizMap = JSON.parse(rows[i][13] || "{}"); } catch (e) {}
+
+      // Remap questionId -> hex itemId + decimal FormApp item.getId() + normalized title fallback
+      const remappedFields = {};
+      const fieldByTitle = {};
+      Object.keys(rawFieldMap).forEach(function(qid) {
+        const val = rawFieldMap[qid];
+        addIdVariants_(remappedFields, qid, val);
+        const meta = questionMetaLookup[formId + "::" + qid];
+        if (meta) {
+          addIdVariants_(remappedFields, meta.itemId, val);
+          if (meta.title) fieldByTitle[normalizeBatchTitle_(meta.title)] = val;
+        }
+      });
+
+      const remappedQuiz = {};
+      const quizByTitle = {};
+      Object.keys(rawQuizMap).forEach(function(qid) {
+        const val = rawQuizMap[qid];
+        addIdVariants_(remappedQuiz, qid, val);
+        const meta = questionMetaLookup[formId + "::" + qid];
+        if (meta) {
+          addIdVariants_(remappedQuiz, meta.itemId, val);
+          if (meta.title) quizByTitle[normalizeBatchTitle_(meta.title)] = val;
+        }
+      });
+
+      processed++;
+      try {
+        const res = submitSingleBatchRow_(formId, remappedFields, remappedQuiz, fieldByTitle, quizByTitle);
+        const nowIso = new Date().toISOString();
+        schedSheet.getRange(i + 2, 10).setValue("completed");
+        schedSheet.getRange(i + 2, 15).setValue(res.responseId);
+        schedSheet.getRange(i + 2, 16).setValue(res.actualScore === null ? "" : res.actualScore);
+        schedSheet.getRange(i + 2, 17).setValue(res.scoreStatus);
+        schedSheet.getRange(i + 2, 18).setValue("");
+        schedSheet.getRange(i + 2, 19).setValue(nowIso);
+
+        respSheet.appendRow([
+          subKey,
+          campaignId,
+          nowIso,
+          formId,
+          formTitle,
+          formSubIdx,
+          res.responseId,
+          JSON.stringify(rawFieldMap).slice(0, 500),
+          projectedScore === null ? "" : projectedScore,
+          res.actualScore === null ? "" : res.actualScore,
+          res.scoreStatus,
+          "completed",
+          ""
+        ]);
+
+        appendBatchLog_(ss, campaignId, "success", formId, subKey, "Gửi thành công #" + formSubIdx + " (" + formTitle + "), ResponseID=" + res.responseId);
+        succeeded++;
+        remainingPending--;
+        doneKeys[subKey] = true;
+      } catch (err) {
+        const errMsg = err.toString();
+        const retries = Number(rows[i][10] || 0) + 1;
+        schedSheet.getRange(i + 2, 10).setValue("failed");
+        schedSheet.getRange(i + 2, 11).setValue(retries);
+        schedSheet.getRange(i + 2, 18).setValue(errMsg);
+        respSheet.appendRow([
+          subKey,
+          campaignId,
+          new Date().toISOString(),
+          formId,
+          formTitle,
+          formSubIdx,
+          "",
+          JSON.stringify(rawFieldMap).slice(0, 500),
+          projectedScore === null ? "" : projectedScore,
+          "",
+          "unknown",
+          "failed",
+          errMsg
+        ]);
+        appendBatchLog_(ss, campaignId, "error", formId, subKey, "Lỗi gửi #" + formSubIdx + ": " + errMsg);
+        failed++;
+        remainingPending--;
+      }
+
+      if (processed < maxCount && campCfg && campCfg.cooldownSeconds > 0) {
+        Utilities.sleep(Math.min(15000, Number(campCfg.cooldownSeconds) * 1000));
+      }
+    }
+
+    // Recompute campaign progress counters
+    const latestRows = schedSheet.getRange(2, 1, schedSheet.getLastRow() - 1, 10).getValues();
+    let totalDone = 0;
+    let totalFail = 0;
+    let totalLeft = 0;
+    for (let j = 0; j < latestRows.length; j++) {
+      if (String(latestRows[j][1]) !== String(campaignId)) continue;
+      const s = String(latestRows[j][9]);
+      if (s === "completed") totalDone++;
+      else if (s === "failed") totalFail++;
+      else if (s === "pending") totalLeft++;
+    }
+
+    campSheet.getRange(campRowIdx, 11).setValue(totalDone);
+    campSheet.getRange(campRowIdx, 12).setValue(totalFail);
+    campSheet.getRange(campRowIdx, 6).setValue(new Date().toISOString());
+
+    if (totalLeft === 0) {
+      const finalStatus = totalDone > 0 ? "completed" : "failed";
+      campSheet.getRange(campRowIdx, 3).setValue(finalStatus);
+      appendBatchLog_(ss, campaignId, finalStatus === "completed" ? "success" : "error", "", "", "Chiến dịch kết thúc: " + totalDone + " thành công, " + totalFail + " thất bại.");
+    }
+
+    return {
+      status: "success",
+      processed: processed,
+      succeeded: succeeded,
+      failed: failed,
+      remainingPending: totalLeft,
+      completedCount: totalDone,
+      failedCount: totalFail
+    };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function batchScheduledWorker() {
+  const props = PropertiesService.getScriptProperties();
+  let list = [];
+  try { list = JSON.parse(props.getProperty(BATCH_REGISTRY_PROP_KEY) || "[]"); } catch (e) { list = []; }
+  for (let i = 0; i < list.length; i++) {
+    try {
+      batchRunTick_(list[i], "", 4);
+    } catch (e) {}
+  }
+}
+
+// ============================================================================
 // PHẦN 3: ROUTER API doPost() CHO TẤT CẢ TÁC VỤ
 // ============================================================================
 
@@ -1307,6 +1839,39 @@ function doPost(e) {
     }
     if (action === "exam_heartbeat") {
       return jsonOk_(updateParticipantHeartbeat(params));
+    }
+
+    // --- Các action Batch Form Automation (v4.0) ---
+    if (action === "batch_init_sheets") {
+      initBatchSheets_(params.spreadsheetId);
+      registerBatchSpreadsheet_(params.spreadsheetId);
+      return jsonOk_({ status: "success" });
+    }
+    if (action === "batch_ensure_trigger") {
+      const trig = ensureBatchTimeTrigger_();
+      return jsonOk_({ status: "success", triggerActive: trig.triggerActive, created: trig.created, message: trig.message || "" });
+    }
+    if (action === "batch_start") {
+      const res = setBatchCampaignStatus_(params.spreadsheetId, params.campaignId, "running", "Bắt đầu chạy chiến dịch tự động điền nhiều biểu mẫu.");
+      const trig = ensureBatchTimeTrigger_();
+      return jsonOk_({ status: "success", campaignStatus: res.campaignStatus, triggerActive: trig.triggerActive });
+    }
+    if (action === "batch_pause") {
+      return jsonOk_(setBatchCampaignStatus_(params.spreadsheetId, params.campaignId, "paused", "Tạm dừng chiến dịch."));
+    }
+    if (action === "batch_resume") {
+      const res = setBatchCampaignStatus_(params.spreadsheetId, params.campaignId, "running", "Tiếp tục chạy chiến dịch.");
+      ensureBatchTimeTrigger_();
+      return jsonOk_(res);
+    }
+    if (action === "batch_stop") {
+      return jsonOk_(setBatchCampaignStatus_(params.spreadsheetId, params.campaignId, "stopped", "Dừng chiến dịch theo yêu cầu quản trị viên."));
+    }
+    if (action === "batch_retry_failed") {
+      return jsonOk_(retryBatchFailed_(params.spreadsheetId, params.campaignId));
+    }
+    if (action === "batch_run_tick") {
+      return jsonOk_(batchRunTick_(params.spreadsheetId, params.campaignId, params.maxItemsPerTick || 3));
     }
 
     return jsonOk_({ status: "error", error: "Action không được hỗ trợ: " + action });
