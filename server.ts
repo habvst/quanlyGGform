@@ -783,43 +783,83 @@ NGUYÊN TẮC BẮT BUỘC:
 
       const responseText = await response.text();
       const trimmed = responseText.trim();
+      const finalUrl = response.url || "";
+      let finalHost = "";
+      try {
+        finalHost = finalUrl ? new URL(finalUrl).hostname : "";
+      } catch {
+        finalHost = "";
+      }
+
+      if (response.status === 404) {
+        return res.status(200).json({
+          status: "not_found",
+          httpStatus: 404,
+          error:
+            "Không tìm thấy Web App tại URL này (HTTP 404). Hãy kiểm tra lại xem bạn đã dán đúng URL từ mục Triển khai → Quản lý bản triển khai hay chưa.",
+        });
+      }
 
       if (!trimmed) {
-        return res.status(502).json({
+        return res.status(200).json({
           status: "empty_response",
           httpStatus: response.status,
+          finalHost,
           error:
-            "Web App Apps Script trả về phản hồi rỗng. Nguyên nhân thường gặp: (1) đang dùng phiên bản mã cũ chưa hỗ trợ tác vụ này, hoặc (2) chưa chọn Triển khai → Triển khai mới (New deployment) sau khi dán mã v4.0.",
+            "Web App Apps Script trả về phản hồi rỗng (HTTP " +
+            response.status +
+            "). Nguyên nhân thường gặp: (1) đang chạy mã Apps Script cũ chưa hỗ trợ tác vụ này, hoặc (2) chưa chọn Triển khai → Triển khai mới (New deployment) sau khi dán mã v4.0.",
         });
       }
 
       try {
         const jsonData = JSON.parse(trimmed);
-        return res.json(jsonData);
+        return res.status(200).json(jsonData);
       } catch {
+        const redirectedToLogin =
+          /accounts\.google\.com/i.test(finalHost) ||
+          /accounts\.google\.com|ServiceLogin|Sign in - Google Accounts/i.test(trimmed);
         const looksLikeHtml =
+          redirectedToLogin ||
           /^<!doctype|^<html/i.test(trimmed) ||
-          /accounts\.google\.com|ServiceLogin|Sign in - Google Accounts|Page Not Found|Unable to open the file/i.test(trimmed);
+          /Page Not Found|Unable to open the file|Google Drive/i.test(trimmed);
 
-        if (looksLikeHtml) {
-          return res.status(502).json({
-            status: "html_error",
+        if (redirectedToLogin) {
+          return res.status(200).json({
+            status: "auth_required",
             httpStatus: response.status,
+            finalHost,
             error:
-              "Web App trả về trang HTML/đăng nhập thay vì JSON. Hãy kiểm tra URL phải kết thúc bằng /exec (không dùng /dev) và quyền truy cập (Who has access) phải là 'Bất kỳ ai (Anyone)'.",
+              "Google yêu cầu đăng nhập khi gọi Web App này. Hãy vào Apps Script → Triển khai → Quản lý bản triển khai → chỉnh 'Ai có quyền truy cập (Who has access)' thành 'Bất kỳ ai (Anyone)', dùng URL /exec (không phải /dev) rồi thử lại.",
           });
         }
 
-        return res.status(502).json({
+        if (looksLikeHtml) {
+          return res.status(200).json({
+            status: "html_error",
+            httpStatus: response.status,
+            finalHost,
+            error:
+              "Apps Script trả về trang HTML lỗi thay vì JSON (HTTP " +
+              response.status +
+              "). Hãy kiểm tra URL phải kết thúc bằng /exec, hàm doPost() đã lưu và chọn Triển khai mới (New deployment).",
+          });
+        }
+
+        return res.status(200).json({
           status: "invalid_json",
           httpStatus: response.status,
-          error: "Phản hồi từ Apps Script không đúng định dạng JSON.",
-          rawPreview: trimmed.slice(0, 200),
+          finalHost,
+          error: "Phản hồi từ Apps Script không đúng định dạng JSON (HTTP " + response.status + ").",
+          rawPreview: trimmed.slice(0, 180),
         });
       }
     } catch (error: any) {
       console.error("[Apps Script Proxy Error]:", error?.message || error);
-      return res.status(500).json({ status: "error", error: error.message || "Không thể đồng bộ qua máy chủ trung gian." });
+      return res.status(200).json({
+        status: "network_error",
+        error: error?.message || "Không thể kết nối tới Web App qua máy chủ trung gian.",
+      });
     }
   });
 

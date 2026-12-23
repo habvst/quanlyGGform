@@ -40,9 +40,28 @@ export default function AppsScriptGuide({
     }
   };
 
+  const isSafeAppsScriptUrl = (raw: string): boolean => {
+    try {
+      const u = new URL(raw);
+      return (
+        u.protocol === 'https:' &&
+        (u.hostname === 'script.google.com' || u.hostname === 'script.googleusercontent.com')
+      );
+    } catch {
+      return false;
+    }
+  };
+
   const handleVerifyAndEnableCloudTrigger = async () => {
     const cleanUrl = globalAppsScriptUrl.trim();
     if (!cleanUrl || isTestingTrigger) return;
+    if (!isSafeAppsScriptUrl(cleanUrl)) {
+      setTriggerStatus({
+        type: 'error',
+        text: 'URL không hợp lệ. Chỉ chấp nhận liên kết https://script.google.com/macros/s/.../exec',
+      });
+      return;
+    }
     if (/\/dev(\?|$)/i.test(cleanUrl)) {
       setTriggerStatus({
         type: 'warning',
@@ -70,12 +89,39 @@ export default function AppsScriptGuide({
         data = null;
       }
 
+      // Fallback: if proxy returned non-JSON (e.g., platform proxy intercept), try safe CORS-simple direct POST
       if (!data) {
-        setTriggerStatus({
-          type: 'warning',
-          text: 'Apps Script trả về phản hồi rỗng hoặc không hợp lệ. Vui lòng sao chép lại mã v4.0 bên dưới, dán vào Apps Script, chọn "Triển khai mới (New deployment)" với quyền truy cập "Anyone" rồi thử lại.',
-        });
-      } else if (data?.status === 'success' && data?.triggerActive) {
+        try {
+          const directRes = await fetch(cleanUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+            redirect: 'follow',
+            body: JSON.stringify({ action: 'ensure_time_trigger' }),
+          });
+          const directText = await directRes.text();
+          try {
+            data = directText.trim() ? JSON.parse(directText.trim()) : null;
+          } catch {
+            data = null;
+          }
+          if (!data) {
+            setTriggerStatus({
+              type: 'warning',
+              text: `Chưa nhận được JSON từ Apps Script (mã proxy HTTP ${res.status}, trực tiếp HTTP ${directRes.status}, độ dài ${directText.trim().length}). Hãy đảm bảo bạn đã dán mã v4.0, lưu (Ctrl+S), chọn Triển khai → Triển khai mới (Web App, Anyone) và kiểm tra đúng URL /exec.`,
+            });
+            return;
+          }
+        } catch (directErr: any) {
+          const preview = rawText.trim().replace(/\s+/g, ' ').slice(0, 120);
+          setTriggerStatus({
+            type: 'warning',
+            text: `Phản hồi máy chủ trung gian không đúng JSON (HTTP ${res.status}${preview ? `, "${preview}"` : ''}) và gọi trực tiếp bị chặn (${directErr?.message || 'CORS'}). Hãy kiểm tra quyền Web App là "Anyone" và dùng URL /exec.`,
+          });
+          return;
+        }
+      }
+
+      if (data?.status === 'success' && data?.triggerActive) {
         setTriggerStatus({
           type: 'success',
           text: data.created
@@ -87,15 +133,23 @@ export default function AppsScriptGuide({
           type: 'warning',
           text: data?.message || 'Web App đã phản hồi nhưng chưa cấp quyền tạo Trigger tự động. Hãy bật Trigger thủ công cho hàm checkScheduledForms theo Bước 3.',
         });
-      } else if (data?.status === 'empty_response') {
+      } else if (
+        data?.status === 'empty_response' ||
+        data?.status === 'invalid_json'
+      ) {
         setTriggerStatus({
           type: 'warning',
-          text: data?.error || 'Apps Script hiện tại là phiên bản cũ (trả về rỗng). Vui lòng sao chép mã v4.0 bên dưới và chọn "Triển khai mới (New deployment)".',
+          text: data?.error || 'Apps Script trả về phản hồi rỗng hoặc không hợp lệ.',
         });
-      } else if (data?.status === 'html_error') {
+      } else if (
+        data?.status === 'auth_required' ||
+        data?.status === 'html_error' ||
+        data?.status === 'not_found' ||
+        data?.status === 'network_error'
+      ) {
         setTriggerStatus({
           type: 'error',
-          text: data?.error || 'Web App trả về trang HTML/đăng nhập. Hãy kiểm tra URL phải kết thúc bằng /exec và quyền truy cập là Anyone.',
+          text: data?.error || 'Không thể kết nối tới Web App Apps Script.',
         });
       } else if (data?.error) {
         setTriggerStatus({
