@@ -2,6 +2,7 @@
   "version": 2,
   "rewrites": [
     { "source": "/api/gemini/parse-form", "destination": "/api/gemini/parse-form" },
+    { "source": "/api/apps-script-proxy", "destination": "/api/apps-script-proxy" },
     { "source": "/(.*)", "destination": "/" }
   ]
 }

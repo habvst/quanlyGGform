@@ -229,6 +229,26 @@ function ensureTimeScheduleTrigger() {
   return ensureExamTriggers();
 }
 
+/**
+ * HÀM CẤP QUYỀN & KÍCH HOẠT 1 LẦN (CHẠY THỦ CÔNG TRONG APPS SCRIPT EDITOR)
+ * Chọn hàm "setupAllTriggers" trên thanh công cụ -> nhấn "Chạy (Run)" -> "Cho phép (Allow)"
+ * để cấp quyền script.scriptapp và bật sẵn bộ hẹn giờ 24/7 cho toàn hệ thống.
+ */
+function setupAllTriggers() {
+  const examTrig = ensureExamTriggers();
+  const batchTrig = typeof ensureBatchTimeTrigger_ === "function"
+    ? ensureBatchTimeTrigger_()
+    : { triggerActive: false };
+  const result = {
+    status: "success",
+    examTrigger: examTrig,
+    batchTrigger: batchTrig,
+    time: new Date().toISOString()
+  };
+  Logger.log("Kết quả cấp quyền & kích hoạt Trigger 24/7: " + JSON.stringify(result));
+  return result;
+}
+
 function getFolderConfig() {
   try {
     if (!FOLDER_ID) return null;

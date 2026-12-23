@@ -129,9 +129,14 @@ export default function AppsScriptGuide({
             : 'Bộ đếm giờ chạy ngầm 24/7 trên Google Cloud đang hoạt động bình thường (kiểm tra tự động mỗi 1 phút).',
         });
       } else if (data?.status === 'success' && data?.triggerActive === false) {
+        const rawMsg = String(data?.triggerError || data?.message || '');
+        const isMissingScriptAppScope =
+          /script\.scriptapp|getProjectTriggers|Không có quyền|Bạn không có quyền/i.test(rawMsg);
         setTriggerStatus({
           type: 'warning',
-          text: data?.message || 'Web App đã phản hồi nhưng chưa cấp quyền tạo Trigger tự động. Hãy bật Trigger thủ công cho hàm checkScheduledForms theo Bước 3.',
+          text: isMissingScriptAppScope
+            ? 'Apps Script chưa được cấp quyền tạo Trigger tự động (script.scriptapp). Cách sửa trong 10 giây: (1) Mở trình soạn thảo Apps Script → chọn hàm setupAllTriggers ở thanh trên → nhấn Chạy (Run) → Xem lại quyền → Cho phép (Allow). (2) Sau đó chọn Triển khai → Quản lý bản triển khai → biểu tượng bút chì → Phiên bản mới → Triển khai. (3) Quay lại đây nhấn Kích hoạt hẹn giờ 24/7.'
+            : rawMsg || 'Web App đã phản hồi nhưng chưa cấp quyền tạo Trigger tự động. Hãy bật Trigger thủ công cho hàm checkScheduledForms theo Bước 3.',
         });
       } else if (
         data?.status === 'empty_response' ||
@@ -346,7 +351,7 @@ export default function AppsScriptGuide({
                   </p>
                   <ul className="list-disc pl-4 space-y-1">
                     <li>
-                      Nhấn nút <strong className="text-emerald-700">"Kích hoạt hẹn giờ 24/7"</strong> ở trên để tự đăng ký hàm <code className="font-mono text-[11px] text-[#172B3A] bg-slate-100 px-1 rounded">checkScheduledForms</code> chạy mỗi phút trên Google Cloud.
+                      Nhấn nút <strong className="text-emerald-700">"Kích hoạt hẹn giờ 24/7"</strong> ở trên để tự đăng ký hàm <code className="font-mono text-[11px] text-[#172B3A] bg-slate-100 px-1 rounded">checkScheduledForms</code> chạy mỗi phút trên Google Cloud. Nếu Google báo thiếu quyền <code className="font-mono text-[11px] text-[#172B3A] bg-slate-100 px-1 rounded">script.scriptapp</code>, hãy chọn hàm <code className="font-mono text-[11px] text-[#172B3A] bg-slate-100 px-1 rounded">setupAllTriggers</code> trong trình soạn thảo Apps Script và nhấn <strong className="text-[#172B3A]">Chạy (Run)</strong> 1 lần để cấp quyền.
                     </li>
                     <li>
                       Để lọc phản hồi tức thì khi nộp bài, vào mục <strong className="text-[#2563EB]">Trình kích hoạt (Triggers)</strong> &rarr; Thêm cho hàm <code className="font-mono text-[11px] text-[#172B3A] bg-slate-100 px-1 rounded">onFormSubmitTrigger</code> (Sự kiện: Khi gửi biểu mẫu).
