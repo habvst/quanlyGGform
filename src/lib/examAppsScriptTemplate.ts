@@ -1725,10 +1725,15 @@ function doPost(e) {
     }
     if (action === "ensure_time_trigger" || action === "exam_ensure_triggers") {
       const triggerInfo = ensureExamTriggers();
-      const syncResult = checkScheduledForms();
+      let syncResult = null;
+      try {
+        syncResult = checkScheduledForms();
+      } catch (syncErr) {
+        syncResult = { error: syncErr.toString() };
+      }
       return jsonOk_({
         status: "success",
-        version: "3.0",
+        version: "4.0",
         triggerActive: triggerInfo.active,
         created: triggerInfo.created,
         triggerError: triggerInfo.error || null,

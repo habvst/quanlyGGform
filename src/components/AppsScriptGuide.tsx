@@ -41,7 +41,16 @@ export default function AppsScriptGuide({
   };
 
   const handleVerifyAndEnableCloudTrigger = async () => {
-    if (!globalAppsScriptUrl || isTestingTrigger) return;
+    const cleanUrl = globalAppsScriptUrl.trim();
+    if (!cleanUrl || isTestingTrigger) return;
+    if (/\/dev(\?|$)/i.test(cleanUrl)) {
+      setTriggerStatus({
+        type: 'warning',
+        text: 'URL bạn dán đang là bản thử nghiệm (/dev) nên Google chặn truy cập tự động. Vui lòng chọn Triển khai → Triển khai mới (Web App, quyền truy cập: Anyone) và dán URL kết thúc bằng /exec.',
+      });
+      return;
+    }
+
     setIsTestingTrigger(true);
     setTriggerStatus(null);
     try {
@@ -49,12 +58,24 @@ export default function AppsScriptGuide({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          url: globalAppsScriptUrl.trim(),
+          url: cleanUrl,
           payload: { action: 'ensure_time_trigger' },
         }),
       });
-      const data = await res.json();
-      if (data?.status === 'success' && data?.triggerActive) {
+      const rawText = await res.text();
+      let data: any = null;
+      try {
+        data = rawText ? JSON.parse(rawText) : null;
+      } catch {
+        data = null;
+      }
+
+      if (!data) {
+        setTriggerStatus({
+          type: 'warning',
+          text: 'Apps Script trả về phản hồi rỗng hoặc không hợp lệ. Vui lòng sao chép lại mã v4.0 bên dưới, dán vào Apps Script, chọn "Triển khai mới (New deployment)" với quyền truy cập "Anyone" rồi thử lại.',
+        });
+      } else if (data?.status === 'success' && data?.triggerActive) {
         setTriggerStatus({
           type: 'success',
           text: data.created
@@ -65,6 +86,21 @@ export default function AppsScriptGuide({
         setTriggerStatus({
           type: 'warning',
           text: data?.message || 'Web App đã phản hồi nhưng chưa cấp quyền tạo Trigger tự động. Hãy bật Trigger thủ công cho hàm checkScheduledForms theo Bước 3.',
+        });
+      } else if (data?.status === 'empty_response') {
+        setTriggerStatus({
+          type: 'warning',
+          text: data?.error || 'Apps Script hiện tại là phiên bản cũ (trả về rỗng). Vui lòng sao chép mã v4.0 bên dưới và chọn "Triển khai mới (New deployment)".',
+        });
+      } else if (data?.status === 'html_error') {
+        setTriggerStatus({
+          type: 'error',
+          text: data?.error || 'Web App trả về trang HTML/đăng nhập. Hãy kiểm tra URL phải kết thúc bằng /exec và quyền truy cập là Anyone.',
+        });
+      } else if (data?.error) {
+        setTriggerStatus({
+          type: 'error',
+          text: data.error,
         });
       } else {
         setTriggerStatus({

@@ -777,21 +777,49 @@ NGUYÊN TẮC BẮT BUỘC:
         headers: {
           "Content-Type": "text/plain",
         },
+        redirect: "follow",
         body: JSON.stringify(payload),
       });
 
       const responseText = await response.text();
+      const trimmed = responseText.trim();
+
+      if (!trimmed) {
+        return res.status(502).json({
+          status: "empty_response",
+          httpStatus: response.status,
+          error:
+            "Web App Apps Script trả về phản hồi rỗng. Nguyên nhân thường gặp: (1) đang dùng phiên bản mã cũ chưa hỗ trợ tác vụ này, hoặc (2) chưa chọn Triển khai → Triển khai mới (New deployment) sau khi dán mã v4.0.",
+        });
+      }
 
       try {
-        const jsonData = JSON.parse(responseText);
-        res.json(jsonData);
+        const jsonData = JSON.parse(trimmed);
+        return res.json(jsonData);
       } catch {
-        res.setHeader("Content-Type", "text/plain; charset=utf-8");
-        res.send(responseText);
+        const looksLikeHtml =
+          /^<!doctype|^<html/i.test(trimmed) ||
+          /accounts\.google\.com|ServiceLogin|Sign in - Google Accounts|Page Not Found|Unable to open the file/i.test(trimmed);
+
+        if (looksLikeHtml) {
+          return res.status(502).json({
+            status: "html_error",
+            httpStatus: response.status,
+            error:
+              "Web App trả về trang HTML/đăng nhập thay vì JSON. Hãy kiểm tra URL phải kết thúc bằng /exec (không dùng /dev) và quyền truy cập (Who has access) phải là 'Bất kỳ ai (Anyone)'.",
+          });
+        }
+
+        return res.status(502).json({
+          status: "invalid_json",
+          httpStatus: response.status,
+          error: "Phản hồi từ Apps Script không đúng định dạng JSON.",
+          rawPreview: trimmed.slice(0, 200),
+        });
       }
     } catch (error: any) {
       console.error("[Apps Script Proxy Error]:", error?.message || error);
-      res.status(500).json({ error: error.message || "Không thể đồng bộ qua máy chủ trung gian." });
+      return res.status(500).json({ status: "error", error: error.message || "Không thể đồng bộ qua máy chủ trung gian." });
     }
   });
 
