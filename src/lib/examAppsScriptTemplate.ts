@@ -249,6 +249,116 @@ function setupAllTriggers() {
   return result;
 }
 
+/**
+ * Kiểm tra trạng thái các bộ đếm giờ chạy ngầm 24/7 (không ảnh hưởng onFormSubmitTrigger)
+ */
+function getTimeTriggerStatus_() {
+  try {
+    const triggers = ScriptApp.getProjectTriggers();
+    const examCount = triggers.filter(function(t) { return t.getHandlerFunction() === "checkScheduledForms"; }).length;
+    const batchCount = triggers.filter(function(t) { return t.getHandlerFunction() === "batchScheduledWorker"; }).length;
+    const totalActive = examCount + batchCount;
+    return {
+      status: "success",
+      version: "4.0",
+      ok: true,
+      triggerActive: totalActive > 0,
+      examTriggerActive: examCount > 0,
+      examTriggerCount: examCount,
+      batchTriggerActive: batchCount > 0,
+      batchTriggerCount: batchCount,
+      totalActive: totalActive,
+      message: totalActive > 0
+        ? "Đang bật " + totalActive + " bộ đếm giờ 24/7 (Hẹn giờ Form/Thi: " + examCount + ", Tự động điền Batch: " + batchCount + ")."
+        : "Tất cả bộ đếm giờ chạy ngầm 24/7 hiện đang tắt."
+    };
+  } catch (err) {
+    return {
+      status: "success",
+      version: "4.0",
+      ok: false,
+      triggerActive: false,
+      examTriggerActive: false,
+      examTriggerCount: 0,
+      batchTriggerActive: false,
+      batchTriggerCount: 0,
+      totalActive: 0,
+      error: err.toString(),
+      triggerError: err.toString()
+    };
+  }
+}
+
+/**
+ * Hủy các bộ đếm giờ chạy ngầm 24/7 để tiết kiệm hạn mức hàng ngày của Google.
+ * Chỉ xóa trigger "checkScheduledForms" (và "batchScheduledWorker" nếu includeBatch !== false);
+ * giữ nguyên onFormSubmitTrigger và mọi trigger khác của người dùng.
+ */
+function disableTimeTriggers_(includeBatch) {
+  try {
+    const shouldIncludeBatch = includeBatch !== false;
+    const targetHandlers = shouldIncludeBatch
+      ? ["checkScheduledForms", "batchScheduledWorker"]
+      : ["checkScheduledForms"];
+    const triggers = ScriptApp.getProjectTriggers();
+    let deletedExam = 0;
+    let deletedBatch = 0;
+    let remainingExam = 0;
+    let remainingBatch = 0;
+
+    for (let i = 0; i < triggers.length; i++) {
+      const fn = triggers[i].getHandlerFunction();
+      if (targetHandlers.indexOf(fn) !== -1) {
+        ScriptApp.deleteTrigger(triggers[i]);
+        if (fn === "checkScheduledForms") deletedExam++;
+        if (fn === "batchScheduledWorker") deletedBatch++;
+      } else {
+        if (fn === "checkScheduledForms") remainingExam++;
+        if (fn === "batchScheduledWorker") remainingBatch++;
+      }
+    }
+
+    const deletedCount = deletedExam + deletedBatch;
+    const remainingActive = remainingExam + remainingBatch;
+    return {
+      status: "success",
+      version: "4.0",
+      ok: true,
+      deletedCount: deletedCount,
+      deletedExamCount: deletedExam,
+      deletedBatchCount: deletedBatch,
+      remainingActive: remainingActive,
+      examTriggerActive: remainingExam > 0,
+      examTriggerCount: remainingExam,
+      batchTriggerActive: remainingBatch > 0,
+      batchTriggerCount: remainingBatch,
+      triggerActive: remainingActive > 0,
+      message: deletedCount > 0
+        ? "Đã hủy " + deletedCount + " bộ đếm giờ chạy ngầm 24/7 (Hẹn giờ Form/Thi: " + deletedExam + ", Tự động điền Batch: " + deletedBatch + "). Bạn có thể kích hoạt lại bất cứ lúc nào."
+        : "Không có bộ đếm giờ chạy ngầm 24/7 nào đang hoạt động để hủy."
+    };
+  } catch (err) {
+    return {
+      status: "success",
+      version: "4.0",
+      ok: false,
+      deletedCount: 0,
+      triggerActive: false,
+      error: err.toString(),
+      triggerError: err.toString()
+    };
+  }
+}
+
+/**
+ * Hàm tắt nhanh thủ công trong trình soạn thảo Apps Script (không xóa onFormSubmitTrigger)
+ */
+function disableAllTriggers() {
+  const result = disableTimeTriggers_(true);
+  Logger.log("Kết quả hủy Trigger 24/7: " + JSON.stringify(result));
+  return result;
+}
+
 function getFolderConfig() {
   try {
     if (!FOLDER_ID) return null;
@@ -1751,17 +1861,31 @@ function doPost(e) {
       } catch (syncErr) {
         syncResult = { error: syncErr.toString() };
       }
+      let statusInfo = null;
+      try {
+        statusInfo = getTimeTriggerStatus_();
+      } catch (statusErr) {
+        statusInfo = null;
+      }
       return jsonOk_({
         status: "success",
         version: "4.0",
         triggerActive: triggerInfo.active,
         created: triggerInfo.created,
+        examTriggerCount: statusInfo ? statusInfo.examTriggerCount : (triggerInfo.active ? 1 : 0),
+        batchTriggerCount: statusInfo ? statusInfo.batchTriggerCount : 0,
         triggerError: triggerInfo.error || null,
         syncResult: syncResult,
         message: triggerInfo.active
           ? "Đã kích hoạt bộ đếm giờ chạy ngầm 24/7 (mỗi 1 phút) trên Google Cloud!"
           : "Không thể tự tạo Trigger: " + (triggerInfo.error || "Vui lòng bật thủ công checkScheduledForms.")
       });
+    }
+    if (action === "get_time_trigger_status") {
+      return jsonOk_(getTimeTriggerStatus_());
+    }
+    if (action === "disable_time_trigger") {
+      return jsonOk_(disableTimeTriggers_(params.includeBatch !== false));
     }
     if (action === "toggle_accepting" && formId) {
       const form = FormApp.openById(formId);
