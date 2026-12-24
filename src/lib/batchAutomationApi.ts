@@ -731,6 +731,12 @@ export async function callBatchAppsScript(
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok || data?.status === 'error') {
+    if (res.status === 405) {
+      throw new Error(
+        data?.error ||
+          'Máy chủ chưa hỗ trợ POST /api/batch/action (HTTP 405). Hãy triển khai lại (Redeploy) bản mới nhất lên Vercel.'
+      );
+    }
     throw new Error(data?.error || `Lỗi thực thi tác vụ ${action}.`);
   }
   return data;
