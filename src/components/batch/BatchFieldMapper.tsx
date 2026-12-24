@@ -12,22 +12,33 @@ import {
   Trash2,
 } from 'lucide-react';
 import {
+  BatchCampaignConfig,
   BatchCampaignPreset,
+  BatchEvalTimeConfig,
   BatchFieldValueRule,
+  BatchFormExecutionPlan,
+  BatchFormMetadata,
   BatchSharedField,
   BatchValueInputMode,
 } from '../../lib/batchAutomationTypes';
 import {
   getDefaultInputModeForType,
   getDefaultVnTodayDateLocal,
+  isEvaluationTimeField,
   parseValueList,
 } from '../../lib/batchAutomationEngine';
+import { BatchEvalTimeAllocator } from './BatchEvalTimeAllocator';
 
 interface BatchFieldMapperProps {
   sharedFields: BatchSharedField[];
   fieldValues: Record<string, BatchFieldValueRule>;
   presets: BatchCampaignPreset[];
+  campaign?: BatchCampaignConfig;
+  selectedMetas?: BatchFormMetadata[];
   onChangeRule: (fieldKey: string, next: BatchFieldValueRule) => void;
+  onUpdateEvalConfig?: (next: BatchEvalTimeConfig) => void;
+  onUpdateFormPlan?: (formId: string, patch: Partial<BatchFormExecutionPlan>) => void;
+  onSwitchToRunNow?: () => void;
   onSavePreset: (name: string) => void;
   onApplyPreset: (preset: BatchCampaignPreset) => void;
   onDeletePreset: (id: string) => void;
@@ -44,13 +55,25 @@ export const BatchFieldMapper: React.FC<BatchFieldMapperProps> = ({
   sharedFields,
   fieldValues,
   presets,
+  campaign,
+  selectedMetas,
   onChangeRule,
+  onUpdateEvalConfig,
+  onUpdateFormPlan,
+  onSwitchToRunNow,
   onSavePreset,
   onApplyPreset,
   onDeletePreset,
 }) => {
   const [presetName, setPresetName] = useState('');
   const today = getDefaultVnTodayDateLocal();
+
+  const canRenderEvalAllocator = Boolean(
+    campaign && selectedMetas && onUpdateEvalConfig && onUpdateFormPlan
+  );
+  const evalField = canRenderEvalAllocator
+    ? sharedFields.find((f) => isEvaluationTimeField(f))
+    : undefined;
 
   const getRule = (field: BatchSharedField): BatchFieldValueRule => {
     return (
@@ -161,7 +184,9 @@ export const BatchFieldMapper: React.FC<BatchFieldMapperProps> = ({
                   const isTime = field.representativeType === 'TIME';
                   const isDateTime = field.representativeType === 'DATETIME';
                   const isDateLike = isDate || isTime || isDateTime;
-                  const parsedVals = isDateLike ? [] : parseValueList(rule.inputMode, rule.rawText);
+                  const isEvalFieldRow = Boolean(evalField && field.fieldKey === evalField.fieldKey);
+                  const parsedVals =
+                    isDateLike || isEvalFieldRow ? [] : parseValueList(rule.inputMode, rule.rawText);
 
                   return (
                     <tr key={field.fieldKey} className="align-top">
@@ -200,7 +225,56 @@ export const BatchFieldMapper: React.FC<BatchFieldMapperProps> = ({
                       </td>
 
                       <td className="px-4 py-3.5 space-y-2">
-                        {isDateLike ? (
+                        {isEvalFieldRow ? (
+                          campaign?.mode === 'scheduled' ? (
+                            <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 space-y-1.5">
+                              <p className="text-xs font-semibold text-amber-800 flex items-start gap-1.5">
+                                <Info className="h-3.5 w-3.5 shrink-0 mt-0.5 text-amber-600" />
+                                <span>
+                                  Tự động điền theo <strong>thời gian phản hồi thực tế (Bước 4)</strong> vì đang chọn chế độ <strong>Chạy theo lịch (Apps Script)</strong>.
+                                </span>
+                              </p>
+                              <div className="flex flex-wrap items-center gap-2 text-[11px] text-amber-900/80">
+                                {onSwitchToRunNow && (
+                                  <button
+                                    type="button"
+                                    onClick={onSwitchToRunNow}
+                                    className="font-semibold text-[#0F766E] hover:underline cursor-pointer"
+                                  >
+                                    Chuyển sang nhập khoảng riêng (Chạy ngay liên tiếp)
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="bg-[#F0FDFA] border border-[#CCFBF1] rounded-xl p-3 space-y-2">
+                              <p className="text-xs font-semibold text-[#0F766E] flex items-start gap-1.5">
+                                <Info className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                                <span>
+                                  Đang cấu hình bằng bảng <strong>PHÂN BỔ THỜI GIAN ĐÁNH GIÁ</strong> bên dưới (không phải thời gian gửi phản hồi).
+                                </span>
+                              </p>
+                              <div className="flex flex-wrap items-center gap-2 text-[11px] text-[#172B3A]/80">
+                                {campaign?.evalTimeAllocation && field.representativeType !== 'TIME' && (
+                                  <span className="font-mono bg-white border border-[#99F6E4] px-2 py-0.5 rounded-md">
+                                    {campaign.evalTimeAllocation.startDate} → {campaign.evalTimeAllocation.endDate}
+                                  </span>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    document
+                                      .getElementById('eval-time-allocator-panel')
+                                      ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+                                  }
+                                  className="font-semibold text-[#0F766E] hover:underline cursor-pointer"
+                                >
+                                  Xem bảng phân bổ ↓
+                                </button>
+                              </div>
+                            </div>
+                          )
+                        ) : isDateLike ? (
                           <div className="space-y-2.5 bg-[#F8FAFC] p-3 rounded-xl border border-slate-200">
                             {(isDate || isDateTime) && (
                               <div className="grid grid-cols-2 gap-2.5">
@@ -372,6 +446,20 @@ export const BatchFieldMapper: React.FC<BatchFieldMapperProps> = ({
           </div>
         )}
       </div>
+
+      {/* Dedicated Evaluation Time Allocation Panel when detected */}
+      {evalField && campaign && selectedMetas && onUpdateEvalConfig && onUpdateFormPlan && (
+        <div id="eval-time-allocator-panel">
+          <BatchEvalTimeAllocator
+            campaign={campaign}
+            evalField={evalField}
+            selectedMetas={selectedMetas}
+            onUpdateEvalConfig={onUpdateEvalConfig}
+            onUpdateFormPlan={onUpdateFormPlan}
+            onSwitchToRunNow={onSwitchToRunNow}
+          />
+        </div>
+      )}
     </div>
   );
 };

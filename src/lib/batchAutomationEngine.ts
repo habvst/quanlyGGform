@@ -8,6 +8,8 @@ import {
   BatchDryRunFormSummary,
   BatchDryRunIssue,
   BatchDryRunResult,
+  BatchEvalTimeEntry,
+  BatchEvalTimeResult,
   BatchFieldValueRule,
   BatchFormMetadata,
   BatchNearMatchSuggestion,
@@ -15,7 +17,10 @@ import {
   BatchQuestionType,
   BatchQuizQuestionDecision,
   BatchQuizSolution,
+  BatchScheduleDaySummary,
+  BatchScheduleFormDiagnostic,
   BatchScheduleItem,
+  BatchScheduleResult,
   BatchSharedField,
   BatchValueInputMode,
 } from './batchAutomationTypes';
@@ -405,184 +410,1353 @@ function addDaysToDateLocal(dateLocal: string, days: number): string {
   return `${next.getUTCFullYear()}-${pad2(next.getUTCMonth() + 1)}-${pad2(next.getUTCDate())}`;
 }
 
+export function getWeekdayVn(dateLocal: string): number {
+  const d = new Date(`${dateLocal}T00:00:00+07:00`);
+  if (isNaN(d.getTime())) return -1;
+  const shifted = new Date(d.getTime() + VN_OFFSET_MS);
+  return shifted.getUTCDay(); // 0 = Sunday .. 6 = Saturday
+}
+
+function dateLocalToEpochDay(dateLocal: string): number {
+  const d = new Date(`${dateLocal}T00:00:00+07:00`);
+  return Math.round(d.getTime() / DAY_MS);
+}
+
 /**
- * Generates an interleaved multi-form schedule honoring per-form targetCount,
- * minGapDays between consecutive submissions of the same form, send window, and cooldown.
+ * Parses a pasted list of excluded dates (supports YYYY-MM-DD and DD/MM/YYYY).
+ * Validates real calendar dates and returns sorted unique YYYY-MM-DD values.
+ */
+export function parseExcludedDateList(raw: string): { valid: string[]; invalid: string[] } {
+  const tokens = String(raw || '')
+    .split(/[\s,;]+/)
+    .map((t) => t.trim())
+    .filter(Boolean);
+  const validSet = new Set<string>();
+  const invalid: string[] = [];
+
+  for (const tok of tokens) {
+    let y = 0;
+    let m = 0;
+    let d = 0;
+    const iso = tok.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+    const vn = tok.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+    if (iso) {
+      y = Number(iso[1]);
+      m = Number(iso[2]);
+      d = Number(iso[3]);
+    } else if (vn) {
+      d = Number(vn[1]);
+      m = Number(vn[2]);
+      y = Number(vn[3]);
+    } else {
+      invalid.push(tok);
+      continue;
+    }
+
+    if (m < 1 || m > 12 || d < 1 || d > 31 || y < 2000 || y > 2100) {
+      invalid.push(tok);
+      continue;
+    }
+    const check = new Date(Date.UTC(y, m - 1, d));
+    if (
+      check.getUTCFullYear() !== y ||
+      check.getUTCMonth() !== m - 1 ||
+      check.getUTCDate() !== d
+    ) {
+      invalid.push(tok);
+      continue;
+    }
+    validSet.add(`${y}-${pad2(m)}-${pad2(d)}`);
+  }
+
+  return {
+    valid: Array.from(validSet).sort(),
+    invalid,
+  };
+}
+
+/**
+ * Computes the exact maximum number of submissions possible for a single form
+ * over a sorted list of valid epoch days with mandatory gap >= effectiveMinGap.
+ * Greedy earliest-fit is provably optimal for discrete interval packing.
+ */
+export function computeMaxPossibleForDates(
+  validEpochDays: number[],
+  minGapDays: number
+): number {
+  const effGap = Math.max(1, Math.floor(minGapDays));
+  let count = 0;
+  let lastDay = -Infinity;
+  for (let i = 0; i < validEpochDays.length; i++) {
+    if (validEpochDays[i] - lastDay >= effGap) {
+      count++;
+      lastDay = validEpochDays[i];
+    }
+  }
+  return count;
+}
+
+/**
+ * Computes maximum feasible submissions over sorted valid dates while honoring BOTH:
+ *   1. consecutive gap >= max(1, minGapDays)
+ *   2. at most `maxPerMonth` entries inside each calendar month YYYY-MM (if maxPerMonth > 0)
+ */
+export function computeMaxPossibleForDatesWithMonthlyCap(
+  validEpochDays: number[],
+  validMonthKeys: string[],
+  minGapDays: number,
+  maxPerMonth: number
+): number {
+  const cap = Math.floor(Number(maxPerMonth || 0));
+  if (cap <= 0) return computeMaxPossibleForDates(validEpochDays, minGapDays);
+
+  const effGap = Math.max(1, Math.floor(minGapDays));
+  const monthCounts = new Map<string, number>();
+  let count = 0;
+  let lastDay = -Infinity;
+
+  for (let i = 0; i < validEpochDays.length; i++) {
+    const ym = validMonthKeys[i];
+    const used = monthCounts.get(ym) || 0;
+    if (used >= cap) continue;
+    if (validEpochDays[i] - lastDay >= effGap) {
+      count++;
+      lastDay = validEpochDays[i];
+      monthCounts.set(ym, used + 1);
+    }
+  }
+  return count;
+}
+
+/**
+ * Selects `count` dates honoring BOTH minGapDays and per-month cap `maxPerMonth`,
+ * distributing entries evenly across calendar months and evenly within each month.
+ */
+function pickBalancedDatesWithMonthlyCap(
+  availableIndices: number[],
+  allEpochDays: number[],
+  allMonthKeys: string[],
+  count: number,
+  minGapDays: number,
+  maxPerMonth: number,
+  rng: () => number
+): number[] | null {
+  const cap = Math.floor(Number(maxPerMonth || 0));
+  if (cap <= 0) {
+    return pickBalancedDatesForForm(availableIndices, allEpochDays, count, minGapDays, rng);
+  }
+  if (count === 0) return [];
+  if (availableIndices.length < count) return null;
+
+  const effGap = Math.max(1, Math.floor(minGapDays));
+  const availDays = availableIndices.map((idx) => allEpochDays[idx]);
+  const availMonths = availableIndices.map((idx) => allMonthKeys[idx]);
+
+  if (computeMaxPossibleForDatesWithMonthlyCap(availDays, availMonths, effGap, cap) < count) {
+    return null;
+  }
+
+  // Group available positions by YYYY-MM in chronological order
+  const monthGroups: Array<{ ym: string; positions: number[]; maxCap: number }> = [];
+  for (let pos = 0; pos < availableIndices.length; pos++) {
+    const ym = availMonths[pos];
+    let last = monthGroups[monthGroups.length - 1];
+    if (!last || last.ym !== ym) {
+      last = { ym, positions: [], maxCap: 0 };
+      monthGroups.push(last);
+    }
+    last.positions.push(pos);
+  }
+  for (const g of monthGroups) {
+    const gDays = g.positions.map((p) => availDays[p]);
+    g.maxCap = Math.min(cap, computeMaxPossibleForDates(gDays, effGap));
+  }
+
+  // Allocate balanced target quota q[m] across months (round-robin with even spacing)
+  const M = monthGroups.length;
+  const quotas = new Array<number>(M).fill(0);
+  let remaining = count;
+  let round = 0;
+  while (remaining > 0 && round < cap) {
+    const eligibleMonths: number[] = [];
+    for (let m = 0; m < M; m++) {
+      if (quotas[m] < monthGroups[m].maxCap) eligibleMonths.push(m);
+    }
+    if (eligibleMonths.length === 0) break;
+
+    if (remaining >= eligibleMonths.length) {
+      for (const m of eligibleMonths) {
+        quotas[m]++;
+        remaining--;
+      }
+    } else {
+      // Spread partial final round evenly across eligible months
+      for (let k = 0; k < remaining; k++) {
+        const pickIdx = Math.min(
+          eligibleMonths.length - 1,
+          Math.floor(((k + 0.5) * eligibleMonths.length) / remaining)
+        );
+        const m = eligibleMonths[pickIdx];
+        if (quotas[m] < monthGroups[m].maxCap) {
+          quotas[m]++;
+        } else {
+          const fallback = eligibleMonths.find((x) => quotas[x] < monthGroups[x].maxCap);
+          if (fallback !== undefined) quotas[fallback]++;
+        }
+      }
+      remaining = 0;
+    }
+    round++;
+  }
+
+  // Helper: verify suffix feasibility starting at position `startPos` with `lastChosenDay`
+  const canFitSuffix = (startPos: number, lastChosenDay: number, needCount: number): boolean => {
+    if (needCount <= 0) return true;
+    const mc = new Map<string, number>();
+    let got = 0;
+    let prev = lastChosenDay;
+    for (let p = startPos; p < availDays.length; p++) {
+      const ym = availMonths[p];
+      const used = mc.get(ym) || 0;
+      if (used >= cap) continue;
+      if (availDays[p] - prev >= effGap) {
+        got++;
+        prev = availDays[p];
+        mc.set(ym, used + 1);
+        if (got >= needCount) return true;
+      }
+    }
+    return false;
+  };
+
+  // Pick dates month-by-month with balanced spacing inside each month and strict cross-month feasibility
+  const chosenPositions: number[] = [];
+  let prevDay = -Infinity;
+  let needLeft = count;
+
+  for (let m = 0; m < M; m++) {
+    const q = quotas[m];
+    if (q <= 0) continue;
+    const g = monthGroups[m];
+    const nextMonthStartPos = g.positions[g.positions.length - 1] + 1;
+    const eligibleGlobalIdx: number[] = [];
+    for (const pos of g.positions) {
+      if (availDays[pos] - prevDay >= effGap) {
+        eligibleGlobalIdx.push(availableIndices[pos]);
+      }
+    }
+
+    // Try balanced DP selection inside this month first
+    let pickedMonth = pickBalancedDatesForForm(eligibleGlobalIdx, allEpochDays, q, effGap, rng);
+    if (pickedMonth && pickedMonth.length === q) {
+      const lastEpoch = allEpochDays[pickedMonth[pickedMonth.length - 1]];
+      if (!canFitSuffix(nextMonthStartPos, lastEpoch, needLeft - q)) {
+        pickedMonth = null;
+      }
+    }
+
+    // Fallback to earliest-fit inside this month to maximize room for later months
+    if (!pickedMonth) {
+      const earliest: number[] = [];
+      let localPrev = prevDay;
+      for (const pos of g.positions) {
+        if (availDays[pos] - localPrev >= effGap) {
+          earliest.push(availableIndices[pos]);
+          localPrev = availDays[pos];
+          if (earliest.length === q) break;
+        }
+      }
+      if (earliest.length === q) {
+        const lastEpoch = allEpochDays[earliest[earliest.length - 1]];
+        if (canFitSuffix(nextMonthStartPos, lastEpoch, needLeft - q)) {
+          pickedMonth = earliest;
+        }
+      }
+    }
+
+    if (!pickedMonth) {
+      // Fallback: global greedy earliest-fit across all months honoring cap + gap
+      const greedy: number[] = [];
+      const mc = new Map<string, number>();
+      let gPrev = -Infinity;
+      for (let p = 0; p < availableIndices.length; p++) {
+        const ym = availMonths[p];
+        const used = mc.get(ym) || 0;
+        if (used >= cap) continue;
+        if (availDays[p] - gPrev >= effGap) {
+          greedy.push(availableIndices[p]);
+          gPrev = availDays[p];
+          mc.set(ym, used + 1);
+          if (greedy.length === count) return greedy;
+        }
+      }
+      return null;
+    }
+
+    for (const gIdx of pickedMonth) {
+      chosenPositions.push(gIdx);
+    }
+    prevDay = allEpochDays[pickedMonth[pickedMonth.length - 1]];
+    needLeft -= q;
+  }
+
+  return chosenPositions.length === count ? chosenPositions : null;
+}
+
+function computeFormMonthStats(
+  dateStrings: string[]
+): { counts: Record<string, number>; min: number | null; max: number | null } {
+  if (dateStrings.length === 0) return { counts: {}, min: null, max: null };
+  const counts: Record<string, number> = {};
+  for (const d of dateStrings) {
+    const ym = d.slice(0, 7);
+    counts[ym] = (counts[ym] || 0) + 1;
+  }
+  const vals = Object.values(counts);
+  return {
+    counts,
+    min: Math.min(...vals),
+    max: Math.max(...vals),
+  };
+}
+
+/**
+ * Given a sorted list of currently available epoch days (with remaining capacity > 0),
+ * selects exactly `count` dates so that:
+ *   1. Every consecutive gap is >= max(1, minGapDays)
+ *   2. Dates are distributed as evenly and widely as possible across the entire range.
+ */
+function pickBalancedDatesForForm(
+  availableIndices: number[],
+  allEpochDays: number[],
+  count: number,
+  minGapDays: number,
+  rng: () => number
+): number[] | null {
+  const m = availableIndices.length;
+  if (count === 0) return [];
+  if (m < count) return null;
+
+  const effGap = Math.max(1, Math.floor(minGapDays));
+  const availDays = availableIndices.map((idx) => allEpochDays[idx]);
+
+  const maxFit = computeMaxPossibleForDates(availDays, effGap);
+  if (maxFit < count) return null;
+
+  if (count === 1) {
+    const targetDay = (availDays[0] + availDays[m - 1]) / 2;
+    let bestPos = 0;
+    let bestCost = Infinity;
+    for (let i = 0; i < m; i++) {
+      const jitter = (rng() - 0.5) * Math.max(2, (availDays[m - 1] - availDays[0]) * 0.08);
+      const cost = Math.abs(availDays[i] - targetDay) + jitter;
+      if (cost < bestCost) {
+        bestCost = cost;
+        bestPos = i;
+      }
+    }
+    return [availableIndices[bestPos]];
+  }
+
+  const suffixMax = new Int32Array(m + 1);
+  const nextEligible = new Int32Array(m);
+  let r = 0;
+  for (let i = 0; i < m; i++) {
+    while (r < m && availDays[r] - availDays[i] < effGap) r++;
+    nextEligible[i] = r;
+  }
+  for (let i = m - 1; i >= 0; i--) {
+    const take = 1 + suffixMax[nextEligible[i]];
+    const skip = suffixMax[i + 1];
+    suffixMax[i] = take > skip ? take : skip;
+  }
+
+  const totalSpan = availDays[m - 1] - availDays[0];
+  const idealGap = totalSpan / (count - 1);
+  const slackPerStep = Math.max(0, idealGap - effGap);
+  const edgeShift = slackPerStep > 2 ? rng() * Math.min(2, slackPerStep * 0.25) : 0;
+  const targets: number[] = [];
+  for (let k = 0; k < count; k++) {
+    const t =
+      availDays[0] +
+      edgeShift +
+      (k * (totalSpan - 2 * edgeShift)) / Math.max(1, count - 1);
+    targets.push(t);
+  }
+
+  const dpOpsEstimate = count * m * Math.min(m, 60);
+  if (dpOpsEstimate <= 1_800_000 && m <= 420 && count <= 120) {
+    const INF = 1e30;
+    const dp: Float64Array[] = Array.from({ length: count }, () => {
+      const a = new Float64Array(m);
+      a.fill(INF);
+      return a;
+    });
+    const parent: Int32Array[] = Array.from({ length: count }, () => {
+      const a = new Int32Array(m);
+      a.fill(-1);
+      return a;
+    });
+
+    for (let i = 0; i < m; i++) {
+      if (suffixMax[i] < count) break;
+      const diff = availDays[i] - targets[0];
+      dp[0][i] = diff * diff + (rng() - 0.5) * 0.25;
+    }
+
+    for (let k = 1; k < count; k++) {
+      const remaining = count - k;
+      const targetK = targets[k];
+      const desiredGapFloor = Math.max(effGap, idealGap * 0.78);
+      for (let i = 0; i < m; i++) {
+        if (suffixMax[i] < remaining) break;
+        const dayI = availDays[i];
+        const diffTarget = dayI - targetK;
+        const baseCost = diffTarget * diffTarget + (rng() - 0.5) * 0.25;
+        let bestPrevCost = INF;
+        let bestPrev = -1;
+
+        for (let p = 0; p < i; p++) {
+          if (dp[k - 1][p] >= INF) continue;
+          const gap = dayI - availDays[p];
+          if (gap < effGap) continue;
+          const gapPenalty =
+            gap < desiredGapFloor ? (desiredGapFloor - gap) * (desiredGapFloor - gap) * 1.6 : 0;
+          const cand = dp[k - 1][p] + gapPenalty;
+          if (cand < bestPrevCost) {
+            bestPrevCost = cand;
+            bestPrev = p;
+          }
+        }
+
+        if (bestPrev !== -1) {
+          dp[k][i] = bestPrevCost + baseCost;
+          parent[k][i] = bestPrev;
+        }
+      }
+    }
+
+    let bestEnd = -1;
+    let bestEndCost = INF;
+    for (let i = 0; i < m; i++) {
+      if (dp[count - 1][i] < bestEndCost) {
+        bestEndCost = dp[count - 1][i];
+        bestEnd = i;
+      }
+    }
+
+    if (bestEnd !== -1) {
+      const chosenPos: number[] = new Array(count);
+      let cur = bestEnd;
+      for (let k = count - 1; k >= 0; k--) {
+        chosenPos[k] = cur;
+        cur = parent[k][cur];
+      }
+      return chosenPos.map((pos) => availableIndices[pos]);
+    }
+  }
+
+  // Greedy nearest-target with strict suffix feasibility check for very large date ranges
+  const chosen: number[] = [];
+  let minAllowedDay = -Infinity;
+  let searchFrom = 0;
+  for (let k = 0; k < count; k++) {
+    const remainingAfter = count - 1 - k;
+    let bestPos = -1;
+    let bestScore = Infinity;
+    for (let i = searchFrom; i < m; i++) {
+      if (availDays[i] < minAllowedDay) continue;
+      if (suffixMax[nextEligible[i]] < remainingAfter) break;
+      const dist = Math.abs(availDays[i] - targets[k]) + (rng() - 0.5) * 0.2;
+      if (dist < bestScore) {
+        bestScore = dist;
+        bestPos = i;
+      }
+    }
+    if (bestPos === -1) return null;
+    chosen.push(availableIndices[bestPos]);
+    minAllowedDay = availDays[bestPos] + effGap;
+    searchFrom = nextEligible[bestPos];
+  }
+  return chosen;
+}
+
+/**
+ * Local shift repair: tries to free a slot on a saturated valid day by moving an
+ * already-assigned form to another valid day with spare capacity while keeping
+ * its own minGapDays constraint satisfied.
+ */
+function tryRepairCapacityForForm(
+  formId: string,
+  minGapDays: number,
+  maxPerMonth: number,
+  targetCount: number,
+  assignedByForm: Map<string, number[]>,
+  formMinGapMap: Map<string, number>,
+  formMaxPerMonthMap: Map<string, number>,
+  dayUsage: Int32Array,
+  allEpochDays: number[],
+  allMonthKeys: string[],
+  maxFormsPerDay: number,
+  rng: () => number
+): number[] | null {
+  const m = allEpochDays.length;
+  const effGap = Math.max(1, Math.floor(minGapDays));
+  const otherFormIds = Array.from(assignedByForm.keys()).filter((id) => id !== formId);
+
+  for (let attempt = 0; attempt < 40; attempt++) {
+    const availIndices: number[] = [];
+    for (let i = 0; i < m; i++) {
+      if (dayUsage[i] < maxFormsPerDay) availIndices.push(i);
+    }
+    const direct = pickBalancedDatesWithMonthlyCap(
+      availIndices,
+      allEpochDays,
+      allMonthKeys,
+      targetCount,
+      effGap,
+      maxPerMonth,
+      rng
+    );
+    if (direct) return direct;
+
+    let moved = false;
+    const shuffledOthers = [...otherFormIds].sort(() => rng() - 0.5);
+    for (const oId of shuffledOthers) {
+      const oDates = assignedByForm.get(oId);
+      if (!oDates || oDates.length === 0) continue;
+      const oGap = Math.max(1, formMinGapMap.get(oId) ?? 1);
+      const oMonthCap = formMaxPerMonthMap.get(oId) ?? 0;
+      const oMonthCounts = new Map<string, number>();
+      if (oMonthCap > 0) {
+        for (const di of oDates) {
+          const ym = allMonthKeys[di];
+          oMonthCounts.set(ym, (oMonthCounts.get(ym) || 0) + 1);
+        }
+      }
+
+      for (let pos = 0; pos < oDates.length; pos++) {
+        const curIdx = oDates[pos];
+        if (dayUsage[curIdx] < maxFormsPerDay) continue;
+
+        const prevDay = pos > 0 ? allEpochDays[oDates[pos - 1]] : -Infinity;
+        const nextDay = pos < oDates.length - 1 ? allEpochDays[oDates[pos + 1]] : Infinity;
+        const prevLimit = prevDay + oGap;
+        const nextLimit = nextDay - oGap;
+        const curYm = allMonthKeys[curIdx];
+
+        for (let candIdx = 0; candIdx < m; candIdx++) {
+          if (candIdx === curIdx || dayUsage[candIdx] >= maxFormsPerDay) continue;
+          const candDay = allEpochDays[candIdx];
+          if (candDay < prevLimit || candDay > nextLimit) continue;
+          const candYm = allMonthKeys[candIdx];
+          if (oMonthCap > 0 && candYm !== curYm && (oMonthCounts.get(candYm) || 0) >= oMonthCap) {
+            continue;
+          }
+
+          dayUsage[curIdx]--;
+          dayUsage[candIdx]++;
+          oDates[pos] = candIdx;
+          moved = true;
+          break;
+        }
+        if (moved) break;
+      }
+      if (moved) break;
+    }
+    if (!moved) break;
+  }
+
+  return null;
+}
+
+function computeFormGapStats(epochDays: number[]): {
+  min: number | null;
+  max: number | null;
+  avg: number | null;
+} {
+  if (epochDays.length < 2) return { min: null, max: null, avg: null };
+  let min = Infinity;
+  let max = -Infinity;
+  let sum = 0;
+  for (let i = 1; i < epochDays.length; i++) {
+    const gap = epochDays[i] - epochDays[i - 1];
+    if (gap < min) min = gap;
+    if (gap > max) max = gap;
+    sum += gap;
+  }
+  return {
+    min,
+    max,
+    avg: Math.round((sum / (epochDays.length - 1)) * 10) / 10,
+  };
+}
+
+/**
+ * Generates an optimal, balanced multi-form schedule honoring:
+ *  - run_now mode: immediate sequential execution on today's date
+ *  - scheduled mode:
+ *      * Exact [scheduleStartDate, scheduleEndDate] range (UTC+7)
+ *      * Excluded specific dates + excluded weekdays (zero tasks on excluded days)
+ *      * Per-form targetCount & minGapDays (always >= 1 day apart so no form repeats same day)
+ *      * Global maxFormsPerDay distinct forms cap per day
+ *      * Evenly spread maximum-gap allocation across the entire valid date pool
+ *      * Strict feasibility verification — never silently alters user settings
  */
 export function generateInterleavedSchedule(
   campaign: BatchCampaignConfig,
   formMetaMap: Map<string, BatchFormMetadata>
-): {
-  items: Omit<BatchScheduleItem, 'fieldValuesMap' | 'fieldDisplayMap' | 'quizAnswersMap' | 'projectedScore' | 'actualScore' | 'scoreStatus'>[];
-  totalPlanned: number;
-  estimatedDays: number;
-  estimatedEndLocal: string;
-  warnings: string[];
-} {
+): BatchScheduleResult {
   const warnings: string[] = [];
-  const startDate = parseVnLocalDateTimeToDate(campaign.startTimeLocal);
-  const startParts = toVnLocalParts(startDate);
+  const errors: string[] = [];
+  const suggestions: string[] = [];
+
   const windowStartMin = parseHmToMinutes(campaign.windowStart || '08:00', 8 * 60);
   const windowEndMin = Math.max(
     windowStartMin + 10,
     parseHmToMinutes(campaign.windowEnd || '17:30', 17 * 60 + 30)
   );
   const cooldownMs = Math.max(5, Number(campaign.cooldownSeconds || 30)) * 1000;
-
-  interface Tracker {
-    formId: string;
-    formTitle: string;
-    order: number;
-    targetCount: number;
-    minGapDays: number;
-    sentCount: number;
-    nextEligibleDateLocal: string;
-  }
+  const maxFormsPerDay = Math.max(1, Math.floor(Number(campaign.maxFormsPerDay || 3)));
 
   const orderedPlans = [...campaign.formPlans]
     .filter((p) => campaign.selectedFormIds.includes(p.formId) && p.targetCount > 0)
     .sort((a, b) => a.order - b.order);
 
-  const isRunNow = campaign.mode === 'run_now';
-  const trackers: Tracker[] = orderedPlans.map((p, idx) => ({
-    formId: p.formId,
-    formTitle: formMetaMap.get(p.formId)?.title || p.formId,
-    order: idx,
-    targetCount: Math.max(0, Math.floor(p.targetCount)),
-    minGapDays: isRunNow ? 0 : Math.max(0, Math.floor(p.minGapDays)),
-    sentCount: 0,
-    nextEligibleDateLocal: startParts.dateLocal,
-  }));
+  const totalRequested = orderedPlans.reduce(
+    (sum, p) => sum + Math.max(0, Math.floor(p.targetCount)),
+    0
+  );
 
-  const totalPlanned = trackers.reduce((sum, t) => sum + t.targetCount, 0);
-  if (totalPlanned === 0) {
+  const fallbackStartDate =
+    campaign.scheduleStartDate ||
+    (campaign.startTimeLocal ? campaign.startTimeLocal.slice(0, 10) : getDefaultVnTodayDateLocal());
+  const fallbackEndDate = campaign.scheduleEndDate || addDaysToDateLocal(fallbackStartDate, 30);
+
+  if (totalRequested === 0) {
     return {
       items: [],
+      feasible: false,
       totalPlanned: 0,
+      totalRequested: 0,
       estimatedDays: 0,
-      estimatedEndLocal: startParts.dateLocal,
-      warnings: ['Chưa có lượt gửi nào được cấu hình (tổng số lượt = 0).'],
+      estimatedEndLocal: fallbackStartDate,
+      totalDaysInRange: 0,
+      validDaysCount: 0,
+      excludedDaysCount: 0,
+      maxFormsPerDay,
+      validDates: [],
+      excludedDatesInRange: [],
+      formDiagnostics: [],
+      dailySummaries: [],
+      errors: ['Chưa có lượt gửi nào được cấu hình (tổng số lượt = 0).'],
+      warnings: [],
+      suggestions: ['Tăng số lần gửi cho ít nhất 1 biểu mẫu.'],
     };
   }
 
-  const items: Omit<BatchScheduleItem, 'fieldValuesMap' | 'fieldDisplayMap' | 'quizAnswersMap' | 'projectedScore' | 'actualScore' | 'scoreStatus'>[] = [];
-  let cursorDateLocal = startParts.dateLocal;
-  let lastAssignedMs = startDate.getTime() - cooldownMs;
-  const maxSafetyDays = Math.max(365, totalPlanned * 30);
-  let daysScanned = 0;
+  // MODE A: run_now (immediate sequential execution, matches Apps Script)
+  if (campaign.mode === 'run_now') {
+    const startMs = Math.max(Date.now() + 5000, parseVnLocalDateTimeToDate(campaign.startTimeLocal).getTime());
+    const trackers = orderedPlans.map((p, idx) => ({
+      formId: p.formId,
+      formTitle: formMetaMap.get(p.formId)?.title || p.formId,
+      order: idx,
+      targetCount: Math.max(0, Math.floor(p.targetCount)),
+      minGapDays: Math.max(0, Math.floor(p.minGapDays)),
+      sentCount: 0,
+    }));
 
-  while (items.length < totalPlanned && daysScanned < maxSafetyDays) {
-    // Choose forms eligible on cursorDateLocal, ordered cleanly to interleave
-    const eligible = trackers
-      .filter((t) => t.sentCount < t.targetCount && t.nextEligibleDateLocal <= cursorDateLocal)
-      .sort((a, b) => a.sentCount - b.sentCount || a.order - b.order);
+    const items: BatchScheduleResult['items'] = [];
+    let cursorMs = startMs;
+    const prevDateByForm = new Map<string, string>();
+    const formDatesMap = new Map<string, number[]>();
 
-    if (eligible.length > 0) {
-      let dayCursorMs = Math.max(
-        lastAssignedMs + cooldownMs,
-        makeVnDate(cursorDateLocal, windowStartMin).getTime()
-      );
-      const dayEndMs = makeVnDate(cursorDateLocal, windowEndMin).getTime();
-
-      for (const t of eligible) {
-        if (campaign.mode === 'run_now' && daysScanned === 0 && items.length === 0) {
-          dayCursorMs = Math.max(Date.now() + 5000, dayCursorMs);
-        }
-
-        // If minGapDays === 0 and multiple submissions remain for the same form,
-        // still interleave one per round first; overflow loops below handle same-day repeats.
-        let plannedDate = new Date(dayCursorMs);
-        if (plannedDate.getTime() > dayEndMs && campaign.mode !== 'run_now') {
-          // Move remaining actions to next day inside window
-          break;
-        }
-        if (campaign.mode === 'run_now') {
-          plannedDate = new Date(Math.max(dayCursorMs, lastAssignedMs + cooldownMs));
-        }
-
-        const globalIndex = items.length;
-        t.sentCount += 1;
-        const formSubIdx = t.sentCount;
-        t.nextEligibleDateLocal = addDaysToDateLocal(
-          cursorDateLocal,
-          Math.max(0, t.minGapDays)
-        );
+    while (items.length < totalRequested) {
+      let progressed = false;
+      for (const t of trackers) {
+        if (t.sentCount >= t.targetCount) continue;
+        progressed = true;
+        t.sentCount++;
+        const plannedDate = new Date(cursorMs);
         const parts = toVnLocalParts(plannedDate);
+        const prevDate = prevDateByForm.get(t.formId);
+        const gapFromPrevDays = prevDate
+          ? dateLocalToEpochDay(parts.dateLocal) - dateLocalToEpochDay(prevDate)
+          : null;
+        prevDateByForm.set(t.formId, parts.dateLocal);
+        const fDays = formDatesMap.get(t.formId) || [];
+        fDays.push(dateLocalToEpochDay(parts.dateLocal));
+        formDatesMap.set(t.formId, fDays);
+
         items.push({
-          submissionKey: `${campaign.campaignId}__${t.formId}__${formSubIdx}`,
+          submissionKey: `${campaign.campaignId}__${t.formId}__${t.sentCount}`,
           campaignId: campaign.campaignId,
-          globalIndex,
+          globalIndex: items.length,
           formId: t.formId,
           formTitle: t.formTitle,
-          formSubmissionIndex: formSubIdx,
+          formSubmissionIndex: t.sentCount,
           plannedIso: parts.iso,
           plannedDateLocal: parts.dateLocal,
           plannedTimeLocal: parts.timeLocal,
+          gapFromPrevDays,
           status: 'pending',
           retryCount: 0,
         });
+        cursorMs += cooldownMs;
+      }
+      if (!progressed) break;
+    }
 
-        lastAssignedMs = plannedDate.getTime();
-        dayCursorMs = plannedDate.getTime() + Math.max(cooldownMs, campaign.mode === 'run_now' ? cooldownMs : 60 * 1000);
+    const firstDate = items[0]?.plannedDateLocal || getDefaultVnTodayDateLocal();
+    const lastDate = items[items.length - 1]?.plannedDateLocal || firstDate;
+    const estimatedDays = Math.max(
+      1,
+      dateLocalToEpochDay(lastDate) - dateLocalToEpochDay(firstDate) + 1
+    );
+
+    const formDiagnostics: BatchScheduleFormDiagnostic[] = trackers.map((t) => {
+      const fDays = formDatesMap.get(t.formId) || [];
+      const stats = computeFormGapStats(fDays);
+      return {
+        formId: t.formId,
+        formTitle: t.formTitle,
+        requestedCount: t.targetCount,
+        minGapDays: 0,
+        maxPossibleCount: t.targetCount,
+        feasible: true,
+        actualMinGapDays: stats.min,
+        actualMaxGapDays: stats.max,
+        actualAvgGapDays: stats.avg,
+        scheduledDates: fDays.map((ed) => {
+          const dt = new Date(ed * DAY_MS + VN_OFFSET_MS);
+          return `${dt.getUTCFullYear()}-${pad2(dt.getUTCMonth() + 1)}-${pad2(dt.getUTCDate())}`;
+        }),
+      };
+    });
+
+    const dailyMap = new Map<string, BatchScheduleDaySummary>();
+    for (const item of items) {
+      const existing = dailyMap.get(item.plannedDateLocal) || {
+        dateLocal: item.plannedDateLocal,
+        isExcluded: false,
+        formIds: [],
+        formTitles: [],
+        count: 0,
+      };
+      if (!existing.formIds.includes(item.formId)) {
+        existing.formIds.push(item.formId);
+        existing.formTitles.push(item.formTitle);
+      }
+      existing.count++;
+      dailyMap.set(item.plannedDateLocal, existing);
+    }
+
+    if (totalRequested > 200) {
+      warnings.push(
+        `Tổng số lượt gửi (${totalRequested}) khá lớn; Google Apps Script sẽ tự động chia nhỏ thành nhiều đợt theo Time Trigger để tuân thủ giới hạn 6 phút/lần chạy.`
+      );
+    }
+
+    return {
+      items,
+      feasible: true,
+      totalPlanned: items.length,
+      totalRequested,
+      estimatedDays,
+      estimatedEndLocal: `${lastDate} ${items[items.length - 1]?.plannedTimeLocal || '00:00'}`,
+      totalDaysInRange: estimatedDays,
+      validDaysCount: estimatedDays,
+      excludedDaysCount: 0,
+      maxFormsPerDay: trackers.length,
+      validDates: Array.from(dailyMap.keys()).sort(),
+      excludedDatesInRange: [],
+      formDiagnostics,
+      dailySummaries: Array.from(dailyMap.values()).sort((a, b) =>
+        a.dateLocal.localeCompare(b.dateLocal)
+      ),
+      errors: [],
+      warnings,
+      suggestions: [],
+    };
+  }
+
+  // MODE B: scheduled (Optimal Globally-Balanced Constraint Solver)
+  const startDateStr = fallbackStartDate;
+  const endDateStr = fallbackEndDate;
+  const startEpochDay = dateLocalToEpochDay(startDateStr);
+  const endEpochDay = dateLocalToEpochDay(endDateStr);
+
+  if (
+    !/^\d{4}-\d{2}-\d{2}$/.test(startDateStr) ||
+    !/^\d{4}-\d{2}-\d{2}$/.test(endDateStr) ||
+    isNaN(startEpochDay) ||
+    isNaN(endEpochDay)
+  ) {
+    return {
+      items: [],
+      feasible: false,
+      totalPlanned: 0,
+      totalRequested,
+      estimatedDays: 0,
+      estimatedEndLocal: startDateStr,
+      totalDaysInRange: 0,
+      validDaysCount: 0,
+      excludedDaysCount: 0,
+      maxFormsPerDay,
+      validDates: [],
+      excludedDatesInRange: [],
+      formDiagnostics: [],
+      dailySummaries: [],
+      errors: ['Khoảng thời gian thực hiện không hợp lệ. Vui lòng chọn lại ngày bắt đầu và ngày kết thúc.'],
+      warnings: [],
+      suggestions: [],
+    };
+  }
+
+  if (endEpochDay < startEpochDay) {
+    return {
+      items: [],
+      feasible: false,
+      totalPlanned: 0,
+      totalRequested,
+      estimatedDays: 0,
+      estimatedEndLocal: startDateStr,
+      totalDaysInRange: 0,
+      validDaysCount: 0,
+      excludedDaysCount: 0,
+      maxFormsPerDay,
+      validDates: [],
+      excludedDatesInRange: [],
+      formDiagnostics: [],
+      dailySummaries: [],
+      errors: ['Ngày kết thúc phải lớn hơn hoặc bằng ngày bắt đầu.'],
+      warnings: [],
+      suggestions: ['Điều chỉnh lại Ngày kết thúc ≥ Ngày bắt đầu.'],
+    };
+  }
+
+  const totalDaysInRange = endEpochDay - startEpochDay + 1;
+  if (totalDaysInRange > 1096) {
+    return {
+      items: [],
+      feasible: false,
+      totalPlanned: 0,
+      totalRequested,
+      estimatedDays: totalDaysInRange,
+      estimatedEndLocal: endDateStr,
+      totalDaysInRange,
+      validDaysCount: 0,
+      excludedDaysCount: 0,
+      maxFormsPerDay,
+      validDates: [],
+      excludedDatesInRange: [],
+      formDiagnostics: [],
+      dailySummaries: [],
+      errors: ['Khoảng thời gian tối đa được hỗ trợ cho một chiến dịch là 3 năm (1.096 ngày).'],
+      warnings: [],
+      suggestions: ['Thu hẹp khoảng thời gian thực hiện xuống dưới 3 năm.'],
+    };
+  }
+
+  const excludedDateSet = new Set<string>(campaign.excludedDates || []);
+  const excludedWeekdaySet = new Set<number>(campaign.excludedWeekdays || []);
+
+  const validDates: string[] = [];
+  const validEpochDays: number[] = [];
+  const excludedDatesInRange: string[] = [];
+  const daySummaryMap = new Map<string, BatchScheduleDaySummary>();
+
+  for (let offset = 0; offset < totalDaysInRange; offset++) {
+    const curDateLocal = addDaysToDateLocal(startDateStr, offset);
+    const weekday = getWeekdayVn(curDateLocal);
+    const isWeekdayExcluded = excludedWeekdaySet.has(weekday);
+    const isDateExcluded = excludedDateSet.has(curDateLocal);
+    if (isWeekdayExcluded || isDateExcluded) {
+      excludedDatesInRange.push(curDateLocal);
+      daySummaryMap.set(curDateLocal, {
+        dateLocal: curDateLocal,
+        isExcluded: true,
+        exclusionReason: isDateExcluded ? 'date' : 'weekday',
+        formIds: [],
+        formTitles: [],
+        count: 0,
+      });
+    } else {
+      validDates.push(curDateLocal);
+      validEpochDays.push(dateLocalToEpochDay(curDateLocal));
+      daySummaryMap.set(curDateLocal, {
+        dateLocal: curDateLocal,
+        isExcluded: false,
+        formIds: [],
+        formTitles: [],
+        count: 0,
+      });
+    }
+  }
+
+  const validDaysCount = validDates.length;
+  const excludedDaysCount = excludedDatesInRange.length;
+
+  const validMonthKeys = validDates.map((d) => d.slice(0, 7));
+  const formDiagnostics: BatchScheduleFormDiagnostic[] = [];
+  const formMetaPlans = orderedPlans.map((p) => {
+    const formTitle = formMetaMap.get(p.formId)?.title || p.formId;
+    const requestedCount = Math.max(0, Math.floor(p.targetCount));
+    const minGapDays = Math.max(0, Math.floor(p.minGapDays));
+    const maxPerMonth = Math.max(0, Math.floor(Number(p.maxPerMonth ?? 0)));
+    const maxPossibleCount = computeMaxPossibleForDatesWithMonthlyCap(
+      validEpochDays,
+      validMonthKeys,
+      minGapDays,
+      maxPerMonth
+    );
+    return {
+      formId: p.formId,
+      formTitle,
+      order: p.order,
+      requestedCount,
+      minGapDays,
+      maxPerMonth,
+      maxPossibleCount,
+    };
+  });
+
+  if (validDaysCount === 0) {
+    return {
+      items: [],
+      feasible: false,
+      totalPlanned: 0,
+      totalRequested,
+      estimatedDays: 0,
+      estimatedEndLocal: endDateStr,
+      totalDaysInRange,
+      validDaysCount: 0,
+      excludedDaysCount,
+      maxFormsPerDay,
+      validDates: [],
+      excludedDatesInRange,
+      formDiagnostics: formMetaPlans.map((f) => ({
+        formId: f.formId,
+        formTitle: f.formTitle,
+        requestedCount: f.requestedCount,
+        minGapDays: f.minGapDays,
+        maxPerMonth: f.maxPerMonth,
+        maxPossibleCount: 0,
+        feasible: false,
+        reason: 'Toàn bộ ngày trong khoảng đã chọn đều bị loại trừ.',
+        actualMinGapDays: null,
+        actualMaxGapDays: null,
+        actualAvgGapDays: null,
+        scheduledDates: [],
+      })),
+      dailySummaries: Array.from(daySummaryMap.values()),
+      errors: ['Không còn ngày hợp lệ nào để lập lịch vì toàn bộ ngày đã bị loại trừ.'],
+      warnings: [],
+      suggestions: ['Bỏ bớt ngày loại trừ / ngày nghỉ trong tuần hoặc mở rộng khoảng thời gian.'],
+    };
+  }
+
+  const distinctMonthsCount = new Set(validMonthKeys).size;
+  let hasSingleFormError = false;
+  for (const fp of formMetaPlans) {
+    if (fp.requestedCount > fp.maxPossibleCount) {
+      hasSingleFormError = true;
+      const monthNote =
+        fp.maxPerMonth > 0
+          ? `, giới hạn tối đa ${fp.maxPerMonth} lần/tháng (${distinctMonthsCount} tháng)`
+          : '';
+      const reason = `Với ${validDaysCount} ngày hợp lệ${monthNote} và khoảng cách tối thiểu ${Math.max(1, fp.minGapDays)} ngày/lần, biểu mẫu "${fp.formTitle}" chỉ thực hiện được tối đa ${fp.maxPossibleCount} lượt (đang yêu cầu ${fp.requestedCount} lượt).`;
+      errors.push(reason);
+      formDiagnostics.push({
+        formId: fp.formId,
+        formTitle: fp.formTitle,
+        requestedCount: fp.requestedCount,
+        minGapDays: fp.minGapDays,
+        maxPerMonth: fp.maxPerMonth,
+        maxPossibleCount: fp.maxPossibleCount,
+        feasible: false,
+        reason,
+        actualMinGapDays: null,
+        actualMaxGapDays: null,
+        actualAvgGapDays: null,
+        scheduledDates: [],
+      });
+    }
+  }
+
+  const totalDailyCapacity = validDaysCount * maxFormsPerDay;
+  if (totalRequested > totalDailyCapacity) {
+    errors.push(
+      `Tổng số lượt cần gửi (${totalRequested}) vượt quá sức chứa tối đa của khoảng thời gian (${validDaysCount} ngày hợp lệ × ${maxFormsPerDay} Form/ngày = ${totalDailyCapacity} lượt).`
+    );
+    suggestions.push(
+      `Tăng giới hạn "Số Form tối đa / ngày" (ít nhất ${Math.ceil(totalRequested / validDaysCount)}), giảm tổng số lượt, hoặc kéo dài khoảng thời gian.`
+    );
+  }
+
+  if (hasSingleFormError) {
+    suggestions.push(
+      'Giảm số lần gửi, tăng giới hạn số lần/tháng, hoặc giảm khoảng cách ngày tối thiểu của các biểu mẫu báo lỗi.'
+    );
+    suggestions.push('Mở rộng Ngày kết thúc hoặc bỏ bớt các ngày loại trừ.');
+  }
+
+  if (errors.length > 0) {
+    for (const fp of formMetaPlans) {
+      if (!formDiagnostics.some((d) => d.formId === fp.formId)) {
+        formDiagnostics.push({
+          formId: fp.formId,
+          formTitle: fp.formTitle,
+          requestedCount: fp.requestedCount,
+          minGapDays: fp.minGapDays,
+          maxPerMonth: fp.maxPerMonth,
+          maxPossibleCount: fp.maxPossibleCount,
+          feasible: true,
+          actualMinGapDays: null,
+          actualMaxGapDays: null,
+          actualAvgGapDays: null,
+          scheduledDates: [],
+        });
+      }
+    }
+    return {
+      items: [],
+      feasible: false,
+      totalPlanned: 0,
+      totalRequested,
+      estimatedDays: 0,
+      estimatedEndLocal: endDateStr,
+      totalDaysInRange,
+      validDaysCount,
+      excludedDaysCount,
+      maxFormsPerDay,
+      validDates,
+      excludedDatesInRange,
+      formDiagnostics,
+      dailySummaries: Array.from(daySummaryMap.values()),
+      errors,
+      warnings,
+      suggestions: Array.from(new Set(suggestions)),
+    };
+  }
+
+  // Multi-attempt globally balanced allocation with repair & strict invariant verification
+  const seed = Number(campaign.scheduleSeed || 1);
+  const formMinGapMap = new Map<string, number>();
+  const formMaxPerMonthMap = new Map<string, number>();
+  for (const fp of formMetaPlans) {
+    formMinGapMap.set(fp.formId, Math.max(1, fp.minGapDays));
+    formMaxPerMonthMap.set(fp.formId, fp.maxPerMonth);
+  }
+
+  const buildOrdering = (attempt: number) => {
+    const arr = [...formMetaPlans];
+    if (attempt === 0) {
+      return arr.sort((a, b) => {
+        const slackA = a.maxPossibleCount - a.requestedCount;
+        const slackB = b.maxPossibleCount - b.requestedCount;
+        if (slackA !== slackB) return slackA - slackB;
+        return b.requestedCount * Math.max(1, b.minGapDays) - a.requestedCount * Math.max(1, a.minGapDays);
+      });
+    }
+    if (attempt === 1) {
+      return arr.sort((a, b) => b.requestedCount - a.requestedCount || b.minGapDays - a.minGapDays);
+    }
+    if (attempt === 2) {
+      return arr.sort((a, b) => b.minGapDays - a.minGapDays || b.requestedCount - a.requestedCount);
+    }
+    const localRng = createSeededRng(hashStringToSeed(`${campaign.campaignId}::order::${seed}::${attempt}`));
+    return arr.sort(() => localRng() - 0.5);
+  };
+
+  let bestAllocation: Map<string, number[]> | null = null;
+  let failingFormId: string | null = null;
+  let failingFormTitle = '';
+  let failingFormMaxWithCap = 0;
+
+  for (let attempt = 0; attempt < 10; attempt++) {
+    const rng = createSeededRng(hashStringToSeed(`${campaign.campaignId}::alloc::${seed}::${attempt}`));
+    const ordering = buildOrdering(attempt);
+    const dayUsage = new Int32Array(validDates.length);
+    const assigned = new Map<string, number[]>();
+    let ok = true;
+
+    for (const fp of ordering) {
+      const availIndices: number[] = [];
+      for (let i = 0; i < validDates.length; i++) {
+        if (dayUsage[i] < maxFormsPerDay) availIndices.push(i);
       }
 
-      // If any form has minGapDays === 0 and still has remaining submissions, loop again on same day
-      const stillEligibleSameDay = trackers.some(
-        (t) =>
-          t.sentCount < t.targetCount &&
-          t.minGapDays === 0 &&
-          t.nextEligibleDateLocal <= cursorDateLocal &&
-          (campaign.mode === 'run_now' || lastAssignedMs + cooldownMs <= dayEndMs)
+      let picked = pickBalancedDatesWithMonthlyCap(
+        availIndices,
+        validEpochDays,
+        validMonthKeys,
+        fp.requestedCount,
+        fp.minGapDays,
+        fp.maxPerMonth,
+        rng
       );
-      if (stillEligibleSameDay) {
-        continue;
+
+      if (!picked) {
+        picked = tryRepairCapacityForForm(
+          fp.formId,
+          fp.minGapDays,
+          fp.maxPerMonth,
+          fp.requestedCount,
+          assigned,
+          formMinGapMap,
+          formMaxPerMonthMap,
+          dayUsage,
+          validEpochDays,
+          validMonthKeys,
+          maxFormsPerDay,
+          rng
+        );
+      }
+
+      if (!picked) {
+        ok = false;
+        failingFormId = fp.formId;
+        failingFormTitle = fp.formTitle;
+        const availDays = availIndices.map((i) => validEpochDays[i]);
+        const availMonths = availIndices.map((i) => validMonthKeys[i]);
+        failingFormMaxWithCap = computeMaxPossibleForDatesWithMonthlyCap(
+          availDays,
+          availMonths,
+          fp.minGapDays,
+          fp.maxPerMonth
+        );
+        break;
+      }
+
+      assigned.set(fp.formId, picked);
+      for (const idx of picked) {
+        dayUsage[idx]++;
       }
     }
 
-    // Advance cursorDateLocal to next earliest eligible date
-    const pendingTrackers = trackers.filter((t) => t.sentCount < t.targetCount);
-    if (pendingTrackers.length === 0) break;
-    const nextDay = addDaysToDateLocal(cursorDateLocal, 1);
-    const earliestEligible = pendingTrackers
-      .map((t) => t.nextEligibleDateLocal)
-      .sort()[0];
-    cursorDateLocal = earliestEligible > nextDay ? earliestEligible : nextDay;
-    daysScanned++;
+    if (ok) {
+      let validAll = true;
+      const checkDayForms = new Map<number, Set<string>>();
+      for (const fp of formMetaPlans) {
+        const idxs = assigned.get(fp.formId);
+        if (!idxs || idxs.length !== fp.requestedCount) {
+          validAll = false;
+          break;
+        }
+        const sorted = [...idxs].sort((a, b) => a - b);
+        const effGap = Math.max(1, fp.minGapDays);
+        const mCounts = new Map<string, number>();
+        for (let k = 0; k < sorted.length; k++) {
+          const dayIdx = sorted[k];
+          if (dayIdx < 0 || dayIdx >= validDates.length) {
+            validAll = false;
+            break;
+          }
+          if (k > 0 && validEpochDays[dayIdx] - validEpochDays[sorted[k - 1]] < effGap) {
+            validAll = false;
+            break;
+          }
+          if (fp.maxPerMonth > 0) {
+            const ym = validMonthKeys[dayIdx];
+            const nextC = (mCounts.get(ym) || 0) + 1;
+            if (nextC > fp.maxPerMonth) {
+              validAll = false;
+              break;
+            }
+            mCounts.set(ym, nextC);
+          }
+          const s = checkDayForms.get(dayIdx) || new Set<string>();
+          if (s.has(fp.formId)) {
+            validAll = false;
+            break;
+          }
+          s.add(fp.formId);
+          if (s.size > maxFormsPerDay) {
+            validAll = false;
+            break;
+          }
+          checkDayForms.set(dayIdx, s);
+        }
+        if (!validAll) break;
+        assigned.set(fp.formId, sorted);
+      }
+      if (validAll) {
+        bestAllocation = assigned;
+        break;
+      }
+    }
   }
 
-  const firstDateLocal = items[0]?.plannedDateLocal || startParts.dateLocal;
-  const lastDateLocal = items[items.length - 1]?.plannedDateLocal || startParts.dateLocal;
-  const estimatedDays =
-    Math.max(
-      1,
-      Math.round(
-        (new Date(`${lastDateLocal}T00:00:00+07:00`).getTime() -
-          new Date(`${firstDateLocal}T00:00:00+07:00`).getTime()) /
-          DAY_MS
-      ) + 1
+  if (!bestAllocation) {
+    const failedPlan = formMetaPlans.find((f) => f.formId === failingFormId) || formMetaPlans[0];
+    errors.push(
+      `Không thể phân bổ đồng thời tất cả các biểu mẫu với giới hạn tối đa ${maxFormsPerDay} Form/ngày. Biểu mẫu "${failingFormTitle || failedPlan.formTitle}" cần ${failedPlan.requestedCount} lượt nhưng các ngày còn trống chỉ đáp ứng được ${failingFormMaxWithCap} lượt.`
     );
+    suggestions.push(`Tăng "Số Form tối đa / ngày" từ ${maxFormsPerDay} lên ${maxFormsPerDay + 1}.`);
+    suggestions.push('Mở rộng Ngày kết thúc hoặc giảm bớt ngày loại trừ.');
+    suggestions.push('Giảm số lượt gửi, tăng giới hạn số lần/tháng, hoặc giảm khoảng cách tối thiểu của một số biểu mẫu.');
 
-  if (campaign.maxDurationDays > 0 && estimatedDays > campaign.maxDurationDays) {
-    warnings.push(
-      `Thời gian hoàn thành dự kiến (${estimatedDays} ngày) vượt quá ngưỡng cảnh báo hiện tại (${campaign.maxDurationDays} ngày). Nếu bạn chủ động muốn chạy dài ngày, hãy tăng mục "Cảnh báo nếu vượt (ngày)" (ví dụ: 365); ngược lại hãy giảm khoảng cách ngày tối thiểu hoặc số lượt gửi.`
-    );
+    return {
+      items: [],
+      feasible: false,
+      totalPlanned: 0,
+      totalRequested,
+      estimatedDays: 0,
+      estimatedEndLocal: endDateStr,
+      totalDaysInRange,
+      validDaysCount,
+      excludedDaysCount,
+      maxFormsPerDay,
+      validDates,
+      excludedDatesInRange,
+      formDiagnostics: formMetaPlans.map((fp) => ({
+        formId: fp.formId,
+        formTitle: fp.formTitle,
+        requestedCount: fp.requestedCount,
+        minGapDays: fp.minGapDays,
+        maxPerMonth: fp.maxPerMonth,
+        maxPossibleCount: fp.maxPossibleCount,
+        feasible: fp.formId !== failingFormId,
+        reason:
+          fp.formId === failingFormId
+            ? `Bị trùng/hết chỗ bởi giới hạn ${maxFormsPerDay} Form/ngày (chỉ còn đáp ứng được ${failingFormMaxWithCap}/${fp.requestedCount} lượt).`
+            : undefined,
+        actualMinGapDays: null,
+        actualMaxGapDays: null,
+        actualAvgGapDays: null,
+        scheduledDates: [],
+      })),
+      dailySummaries: Array.from(daySummaryMap.values()),
+      errors,
+      warnings,
+      suggestions: Array.from(new Set(suggestions)),
+    };
   }
 
-  const totalActionsWarningLimit = 200;
-  if (totalPlanned > totalActionsWarningLimit) {
+  const rawEntriesByDate = new Map<
+    string,
+    Array<{
+      formId: string;
+      formTitle: string;
+      order: number;
+      formSubmissionIndex: number;
+      gapFromPrevDays: number | null;
+    }>
+  >();
+
+  for (const fp of formMetaPlans) {
+    const idxs = bestAllocation.get(fp.formId) || [];
+    const epochDays = idxs.map((i) => validEpochDays[i]);
+    const stats = computeFormGapStats(epochDays);
+    const scheduledDates = idxs.map((i) => validDates[i]);
+    const mStats = computeFormMonthStats(scheduledDates);
+
+    formDiagnostics.push({
+      formId: fp.formId,
+      formTitle: fp.formTitle,
+      requestedCount: fp.requestedCount,
+      minGapDays: fp.minGapDays,
+      maxPerMonth: fp.maxPerMonth,
+      actualMinPerMonth: mStats.min,
+      actualMaxPerMonth: mStats.max,
+      monthCounts: mStats.counts,
+      maxPossibleCount: fp.maxPossibleCount,
+      feasible: true,
+      actualMinGapDays: stats.min,
+      actualMaxGapDays: stats.max,
+      actualAvgGapDays: stats.avg,
+      scheduledDates,
+    });
+
+    for (let k = 0; k < idxs.length; k++) {
+      const dateLocal = validDates[idxs[k]];
+      const gapFromPrevDays = k > 0 ? epochDays[k] - epochDays[k - 1] : null;
+      const list = rawEntriesByDate.get(dateLocal) || [];
+      list.push({
+        formId: fp.formId,
+        formTitle: fp.formTitle,
+        order: fp.order,
+        formSubmissionIndex: k + 1,
+        gapFromPrevDays,
+      });
+      rawEntriesByDate.set(dateLocal, list);
+    }
+  }
+
+  const items: BatchScheduleResult['items'] = [];
+  const sortedDates = Array.from(rawEntriesByDate.keys()).sort();
+  const windowMinutes = Math.max(10, windowEndMin - windowStartMin);
+  const cooldownMin = Math.max(1, Math.ceil(cooldownMs / 60000));
+
+  for (const dateLocal of sortedDates) {
+    const entries = (rawEntriesByDate.get(dateLocal) || []).sort((a, b) => a.order - b.order);
+    const n = entries.length;
+    const stepMin = n <= 1 ? 0 : Math.max(cooldownMin, Math.floor(windowMinutes / n));
+    const daySummary = daySummaryMap.get(dateLocal)!;
+
+    for (let j = 0; j < n; j++) {
+      const entry = entries[j];
+      const offsetMin =
+        n <= 1 ? Math.floor(windowMinutes * 0.2) : Math.min(windowMinutes, j * stepMin);
+      const timeDate = makeVnDate(dateLocal, windowStartMin + offsetMin);
+      const parts = toVnLocalParts(timeDate);
+
+      daySummary.formIds.push(entry.formId);
+      daySummary.formTitles.push(entry.formTitle);
+      daySummary.count++;
+
+      items.push({
+        submissionKey: `${campaign.campaignId}__${entry.formId}__${entry.formSubmissionIndex}`,
+        campaignId: campaign.campaignId,
+        globalIndex: items.length,
+        formId: entry.formId,
+        formTitle: entry.formTitle,
+        formSubmissionIndex: entry.formSubmissionIndex,
+        plannedIso: parts.iso,
+        plannedDateLocal: parts.dateLocal,
+        plannedTimeLocal: parts.timeLocal,
+        gapFromPrevDays: entry.gapFromPrevDays,
+        status: 'pending',
+        retryCount: 0,
+      });
+    }
+  }
+
+  const firstDateLocal = items[0]?.plannedDateLocal || startDateStr;
+  const lastDateLocal = items[items.length - 1]?.plannedDateLocal || endDateStr;
+  const estimatedDays = Math.max(
+    1,
+    dateLocalToEpochDay(lastDateLocal) - dateLocalToEpochDay(firstDateLocal) + 1
+  );
+
+  if (totalRequested > 200) {
     warnings.push(
-      `Tổng số lượt gửi (${totalPlanned}) khá lớn; Google Apps Script sẽ tự động chia nhỏ thành nhiều đợt theo Time Trigger để tuân thủ giới hạn 6 phút/lần chạy.`
+      `Tổng số lượt gửi (${totalRequested}) khá lớn; Google Apps Script sẽ tự động chia nhỏ thành nhiều đợt theo Time Trigger để tuân thủ giới hạn 6 phút/lần chạy.`
     );
   }
 
   return {
     items,
+    feasible: true,
     totalPlanned: items.length,
+    totalRequested,
     estimatedDays,
-    estimatedEndLocal: items[items.length - 1]
-      ? `${items[items.length - 1].plannedDateLocal} ${items[items.length - 1].plannedTimeLocal}`
-      : startParts.dateLocal,
+    estimatedEndLocal: `${lastDateLocal} ${items[items.length - 1]?.plannedTimeLocal || '08:00'}`,
+    totalDaysInRange,
+    validDaysCount,
+    excludedDaysCount,
+    maxFormsPerDay,
+    validDates,
+    excludedDatesInRange,
+    formDiagnostics,
+    dailySummaries: Array.from(daySummaryMap.values()).sort((a, b) =>
+      a.dateLocal.localeCompare(b.dateLocal)
+    ),
+    errors: [],
     warnings,
+    suggestions: [],
   };
 }
 
@@ -900,6 +2074,284 @@ export function solveQuizAnswersForScoreRange(
 /**
  * Full pre-flight DRY RUN simulator. Never sends any submission.
  */
+/**
+ * Detects whether a shared field represents "Thời gian đánh giá"
+ * (normalized, diacritic-insensitive match).
+ */
+export function isEvaluationTimeField(field: BatchSharedField): boolean {
+  const stripDiacritics = (s: string) =>
+    String(s || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[đĐ]/g, 'd')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, ' ')
+      .trim();
+
+  const normalized = stripDiacritics(field.displayTitle || field.normalizedTitle);
+  if (!normalized) return false;
+  if (normalized.includes('thoi gian danh gia')) return true;
+  return field.members.some((m) => stripDiacritics(m.originalTitle).includes('thoi gian danh gia'));
+}
+
+function formatDateVnDisplay(dateLocal: string): string {
+  const m = String(dateLocal || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  return m ? `${m[3]}/${m[2]}/${m[1]}` : dateLocal;
+}
+
+/**
+ * Generates an optimal, balanced allocation of "Thời gian đánh giá" VALUES
+ * to fill inside Google Form questions — completely decoupled from when responses
+ * are actually submitted (Submission Timestamp).
+ *
+ * Strictly enforces:
+ *  - [startDate, endDate] range (UTC+7)
+ *  - Excluded specific dates + excluded weekdays
+ *  - Per-form targetCount (auto-pulled from campaign.formPlans)
+ *  - Per-form evalMinGapDays (independent per Form; always >= 1 day apart)
+ *  - Global maxFormsPerDay distinct forms sharing same evaluation date
+ *  - Random valid HH:mm inside [timeStart, timeEnd] for DATETIME / TIME questions
+ *  - Preserves exact Google Forms question type (DATE -> YYYY-MM-DD, TIME -> HH:mm, DATETIME -> YYYY-MM-DD HH:mm)
+ *  - Deterministic by seed so retries never regenerate allocated values
+ */
+export function generateEvaluationTimeAllocation(
+  campaign: BatchCampaignConfig,
+  evalField: BatchSharedField,
+  formMetaMap: Map<string, BatchFormMetadata>
+): BatchEvalTimeResult {
+  const cfg = campaign.evalTimeAllocation;
+  const fallbackStart =
+    cfg?.startDate ||
+    campaign.fieldValues[evalField.fieldKey]?.dateStart ||
+    getDefaultVnTodayDateLocal();
+  const fallbackEnd =
+    cfg?.endDate ||
+    campaign.fieldValues[evalField.fieldKey]?.dateEnd ||
+    fallbackStart;
+  const timeStart = cfg?.timeStart || campaign.fieldValues[evalField.fieldKey]?.timeStart || '07:00';
+  const timeEnd = cfg?.timeEnd || campaign.fieldValues[evalField.fieldKey]?.timeEnd || '17:00';
+  const maxFormsPerDay = Math.max(1, Math.floor(Number(cfg?.maxFormsPerDay || 3)));
+  const excludedDates = cfg?.excludedDates || [];
+  const excludedWeekdays = cfg?.excludedWeekdays || [];
+  const seed = Number(cfg?.seed || 1);
+
+  const memberByFormId = new Map<string, { questionId: string; type: BatchQuestionType }>();
+  for (const m of evalField.members) {
+    if (campaign.selectedFormIds.includes(m.formId) && !memberByFormId.has(m.formId)) {
+      memberByFormId.set(m.formId, { questionId: m.questionId, type: m.type });
+    }
+  }
+
+  const startMin = parseHmToMinutes(timeStart, 7 * 60);
+  const endMin = parseHmToMinutes(timeEnd, 17 * 60);
+  const isTimeOnlyField = evalField.representativeType === 'TIME';
+  const hasTimeComponent =
+    evalField.representativeType === 'TIME' || evalField.representativeType === 'DATETIME';
+
+  // Handle TIME-only field separately without forcing date spacing errors
+  if (isTimeOnlyField) {
+    const activePlans = campaign.formPlans
+      .filter((p) => campaign.selectedFormIds.includes(p.formId) && memberByFormId.has(p.formId) && p.targetCount > 0)
+      .sort((a, b) => a.order - b.order);
+    const totalReq = activePlans.reduce((s, p) => s + p.targetCount, 0);
+    if (endMin < startMin) {
+      return {
+        feasible: false,
+        totalRequested: totalReq,
+        totalAllocated: 0,
+        totalDaysInRange: 0,
+        validDaysCount: 0,
+        excludedDaysCount: 0,
+        maxFormsPerDay,
+        validDates: [],
+        excludedDatesInRange: [],
+        entries: [],
+        lookupByFormAndIndex: {},
+        formDiagnostics: [],
+        dailySummaries: [],
+        errors: ['Giờ kết thúc phải lớn hơn hoặc bằng giờ bắt đầu.'],
+        warnings: [],
+        suggestions: ['Điều chỉnh lại khung giờ đánh giá hợp lệ.'],
+      };
+    }
+
+    const entries: BatchEvalTimeEntry[] = [];
+    const lookup: Record<string, BatchEvalTimeEntry> = {};
+    for (const p of activePlans) {
+      const mInfo = memberByFormId.get(p.formId)!;
+      const meta = formMetaMap.get(p.formId);
+      const count = Math.max(0, Math.floor(p.targetCount));
+      const span = Math.max(0, endMin - startMin);
+      for (let k = 0; k < count; k++) {
+        const rng = createSeededRng(
+          hashStringToSeed(`${campaign.campaignId}__eval_time__${p.formId}__${k + 1}__${seed}`)
+        );
+        const target =
+          count === 1 ? startMin + Math.floor(rng() * (span + 1)) : startMin + Math.round((k * span) / (count - 1));
+        const hm = minutesToHm(target);
+        const entry: BatchEvalTimeEntry = {
+          formId: p.formId,
+          formTitle: meta?.title || p.formId,
+          questionId: mInfo.questionId,
+          formSubmissionIndex: k + 1,
+          dateLocal: '',
+          timeLocal: hm,
+          formattedValue: hm,
+          questionType: mInfo.type,
+          gapFromPrevDays: null,
+        };
+        entries.push(entry);
+        lookup[`${p.formId}::${k + 1}`] = entry;
+      }
+    }
+
+    return {
+      feasible: true,
+      totalRequested: totalReq,
+      totalAllocated: entries.length,
+      totalDaysInRange: 0,
+      validDaysCount: 0,
+      excludedDaysCount: 0,
+      maxFormsPerDay,
+      validDates: [],
+      excludedDatesInRange: [],
+      entries,
+      lookupByFormAndIndex: lookup,
+      formDiagnostics: activePlans.map((p) => ({
+        formId: p.formId,
+        formTitle: formMetaMap.get(p.formId)?.title || p.formId,
+        requestedCount: p.targetCount,
+        minGapDays: 0,
+        maxPossibleCount: p.targetCount,
+        feasible: true,
+        actualMinGapDays: null,
+        actualMaxGapDays: null,
+        actualAvgGapDays: null,
+        scheduledDates: [],
+      })),
+      dailySummaries: [],
+      errors: [],
+      warnings: [],
+      suggestions: [],
+    };
+  }
+
+  // Only allocate for forms that actually contain this "Thời gian đánh giá" field
+  const relevantFormIds = campaign.selectedFormIds.filter((fid) => memberByFormId.has(fid));
+  const virtualCampaign: BatchCampaignConfig = {
+    ...campaign,
+    mode: 'scheduled',
+    scheduleStartDate: fallbackStart,
+    scheduleEndDate: fallbackEnd,
+    windowStart: timeStart,
+    windowEnd: timeEnd,
+    maxFormsPerDay,
+    excludedDates,
+    excludedWeekdays,
+    scheduleSeed: seed,
+    selectedFormIds: relevantFormIds,
+    formPlans: campaign.formPlans
+      .filter((p) => relevantFormIds.includes(p.formId))
+      .map((p) => ({
+        ...p,
+        minGapDays: Math.max(0, Math.floor(Number(p.evalMinGapDays ?? 0))),
+        maxPerMonth: Math.max(0, Math.floor(Number(p.evalMaxPerMonth ?? 0))),
+      })),
+  };
+
+  const schedRes = generateInterleavedSchedule(virtualCampaign, formMetaMap);
+  const warnings = [...schedRes.warnings];
+  const errors = [...schedRes.errors];
+  const suggestions = [...schedRes.suggestions];
+
+  if (hasTimeComponent && endMin < startMin) {
+    errors.push('Khung giờ đánh giá không hợp lệ (giờ kết thúc nhỏ hơn giờ bắt đầu).');
+    suggestions.push('Điều chỉnh Giờ kết thúc ≥ Giờ bắt đầu.');
+  }
+
+  if (!schedRes.feasible || errors.length > 0) {
+    return {
+      feasible: false,
+      totalRequested: schedRes.totalRequested,
+      totalAllocated: 0,
+      totalDaysInRange: schedRes.totalDaysInRange,
+      validDaysCount: schedRes.validDaysCount,
+      excludedDaysCount: schedRes.excludedDaysCount,
+      maxFormsPerDay,
+      validDates: schedRes.validDates,
+      excludedDatesInRange: schedRes.excludedDatesInRange,
+      entries: [],
+      lookupByFormAndIndex: {},
+      formDiagnostics: schedRes.formDiagnostics,
+      dailySummaries: schedRes.dailySummaries,
+      errors,
+      warnings,
+      suggestions: Array.from(new Set(suggestions)),
+    };
+  }
+
+  const entries: BatchEvalTimeEntry[] = [];
+  const lookup: Record<string, BatchEvalTimeEntry> = {};
+
+  for (const item of schedRes.items) {
+    const memberInfo = memberByFormId.get(item.formId)!;
+    const rng = createSeededRng(
+      hashStringToSeed(`${campaign.campaignId}__eval__${item.formId}__${item.formSubmissionIndex}__${seed}`)
+    );
+    const pickedMin =
+      endMin > startMin ? startMin + Math.floor(rng() * (endMin - startMin + 1)) : startMin;
+    const timeLocal = minutesToHm(pickedMin);
+
+    let formattedValue = item.plannedDateLocal;
+    if (memberInfo.type === 'DATETIME') {
+      formattedValue = `${item.plannedDateLocal} ${timeLocal}`;
+    } else if (memberInfo.type === 'TIME') {
+      formattedValue = timeLocal;
+    } else if (memberInfo.type === 'DATE') {
+      formattedValue = item.plannedDateLocal;
+    } else {
+      // Short/paragraph text field titled "Thời gian đánh giá"
+      formattedValue =
+        hasTimeComponent
+          ? `${formatDateVnDisplay(item.plannedDateLocal)} ${timeLocal}`
+          : formatDateVnDisplay(item.plannedDateLocal);
+    }
+
+    const entry: BatchEvalTimeEntry = {
+      formId: item.formId,
+      formTitle: item.formTitle,
+      questionId: memberInfo.questionId,
+      formSubmissionIndex: item.formSubmissionIndex,
+      dateLocal: item.plannedDateLocal,
+      timeLocal,
+      formattedValue,
+      questionType: memberInfo.type,
+      gapFromPrevDays: item.gapFromPrevDays ?? null,
+    };
+    entries.push(entry);
+    lookup[`${item.formId}::${item.formSubmissionIndex}`] = entry;
+  }
+
+  return {
+    feasible: true,
+    totalRequested: schedRes.totalRequested,
+    totalAllocated: entries.length,
+    totalDaysInRange: schedRes.totalDaysInRange,
+    validDaysCount: schedRes.validDaysCount,
+    excludedDaysCount: schedRes.excludedDaysCount,
+    maxFormsPerDay,
+    validDates: schedRes.validDates,
+    excludedDatesInRange: schedRes.excludedDatesInRange,
+    entries,
+    lookupByFormAndIndex: lookup,
+    formDiagnostics: schedRes.formDiagnostics,
+    dailySummaries: schedRes.dailySummaries,
+    errors: [],
+    warnings,
+    suggestions: [],
+  };
+}
+
 export function buildDryRunSimulation(
   campaign: BatchCampaignConfig,
   formMetas: BatchFormMetadata[]
@@ -972,6 +2424,13 @@ export function buildDryRunSimulation(
       field.representativeType === 'TIME' ||
       field.representativeType === 'DATETIME';
 
+    // Detect dedicated "Thời gian đánh giá" allocation mode
+    const isEvalField = isEvaluationTimeField(field);
+    if (isEvalField && campaign.evalTimeAllocation?.enabled !== false) {
+      // Validated below with exact multi-form evaluation time allocator
+      continue;
+    }
+
     if (isDateLike) {
       const checkRng = createSeededRng(42);
       const test = rule
@@ -1033,12 +2492,22 @@ export function buildDryRunSimulation(
     }
   }
 
-  // Generate schedule
+  // Generate optimal schedule
   const sched = generateInterleavedSchedule(campaign, formMetaMap);
   for (const w of sched.warnings) {
     warnings.push({ severity: 'warning', scope: 'schedule', message: w });
   }
-  if (sched.totalPlanned === 0) {
+  for (const errMsg of sched.errors) {
+    errors.push({ severity: 'error', scope: 'schedule', message: errMsg });
+  }
+  if (!sched.feasible && sched.errors.length === 0) {
+    errors.push({
+      severity: 'error',
+      scope: 'schedule',
+      message: 'Không thể lập lịch đáp ứng toàn bộ ràng buộc đã cấu hình.',
+    });
+  }
+  if (sched.feasible && sched.totalPlanned === 0) {
     errors.push({
       severity: 'error',
       scope: 'schedule',
@@ -1112,7 +2581,33 @@ export function buildDryRunSimulation(
     });
   }
 
-  // Simulate each scheduled submission with exact round-robin values + random date/time + Quiz solver
+  // Detect "Thời gian đánh giá" field
+  const evalField = campaign.sharedFields.find(
+    (f) =>
+      f.members.some((m) => campaign.selectedFormIds.includes(m.formId)) &&
+      isEvaluationTimeField(f) &&
+      campaign.evalTimeAllocation?.enabled !== false
+  );
+  // In 'scheduled' mode (Apps Script), evaluation time follows the actual submission schedule timestamp.
+  // In 'run_now' mode, evaluation time uses the independent Step 3 allocator.
+  const useSubmissionTimeForEval = Boolean(evalField && campaign.mode === 'scheduled');
+  const evalTimeResult =
+    evalField && !useSubmissionTimeForEval
+      ? generateEvaluationTimeAllocation(campaign, evalField, formMetaMap)
+      : null;
+
+  if (evalField && evalTimeResult && !evalTimeResult.feasible) {
+    for (const errMsg of evalTimeResult.errors) {
+      errors.push({
+        severity: 'error',
+        scope: 'field',
+        fieldKey: evalField.fieldKey,
+        message: `[Phân bổ Thời gian đánh giá] ${errMsg}`,
+      });
+    }
+  }
+
+  // Simulate each scheduled submission with exact round-robin values + eval time + Quiz solver
   const simulatedSchedule: BatchScheduleItem[] = [];
   const formProjectedScores = new Map<string, number[]>();
 
@@ -1130,15 +2625,36 @@ export function buildDryRunSimulation(
         if (q.isGraded || !q.canAutoSubmit) continue;
         const sharedInfo = sharedByQuestionKey.get(`${meta.formId}::${q.questionId}`);
         if (!sharedInfo) continue;
-        const rule = campaign.fieldValues[sharedInfo.fieldKey];
-        if (!rule) continue;
 
         let val = '';
-        if (q.type === 'DATE' || q.type === 'TIME' || q.type === 'DATETIME') {
-          val = generateRandomDateTimeValue(rule, q.type, rng).value;
+        if (evalField && sharedInfo.fieldKey === evalField.fieldKey) {
+          if (useSubmissionTimeForEval) {
+            if (q.type === 'DATETIME') {
+              val = `${item.plannedDateLocal} ${item.plannedTimeLocal}`;
+            } else if (q.type === 'TIME') {
+              val = item.plannedTimeLocal;
+            } else if (q.type === 'DATE') {
+              val = item.plannedDateLocal;
+            } else {
+              val = formatDateVnDisplay(item.plannedDateLocal);
+            }
+          } else if (evalTimeResult?.feasible) {
+            const allocated =
+              evalTimeResult.lookupByFormAndIndex[`${meta.formId}::${item.formSubmissionIndex}`];
+            if (allocated) {
+              val = allocated.formattedValue;
+            }
+          }
         } else {
-          const list = parseValueList(rule.inputMode, rule.rawText);
-          val = pickRoundRobinValue(list, item.globalIndex);
+          const rule = campaign.fieldValues[sharedInfo.fieldKey];
+          if (!rule) continue;
+
+          if (q.type === 'DATE' || q.type === 'TIME' || q.type === 'DATETIME') {
+            val = generateRandomDateTimeValue(rule, q.type, rng).value;
+          } else {
+            const list = parseValueList(rule.inputMode, rule.rawText);
+            val = pickRoundRobinValue(list, item.globalIndex);
+          }
         }
 
         if (val) {

@@ -1661,6 +1661,29 @@ function batchRunTick_(spreadsheetId, campaignId, maxItemsPerTick) {
     const rows = schedSheet.getRange(2, 1, schedSheet.getLastRow() - 1, 19).getValues();
 
     const nowMs = Date.now();
+    const runNowMode = campCfg && campCfg.mode === "run_now";
+    const maxFormsPerDay = Math.max(1, Number((campCfg && campCfg.maxFormsPerDay) || 9999));
+    const excludedDatesSet = {};
+    if (campCfg && Array.isArray(campCfg.excludedDates)) {
+      campCfg.excludedDates.forEach(function(d) { excludedDatesSet[String(d)] = true; });
+    }
+    const excludedWeekdaysSet = {};
+    if (campCfg && Array.isArray(campCfg.excludedWeekdays)) {
+      campCfg.excludedWeekdays.forEach(function(w) { excludedWeekdaysSet[Number(w)] = true; });
+    }
+
+    // Track distinct completed formIds per plannedDateLocal for strict runtime cap enforcement
+    const completedFormsByDate = {};
+    for (let k = 0; k < rows.length; k++) {
+      if (String(rows[k][1]) !== String(campaignId)) continue;
+      if (String(rows[k][9]) !== "completed") continue;
+      const dKey = String(rows[k][7] || "");
+      const fId = String(rows[k][3] || "");
+      if (!dKey || !fId) continue;
+      if (!completedFormsByDate[dKey]) completedFormsByDate[dKey] = {};
+      completedFormsByDate[dKey][fId] = true;
+    }
+
     let processed = 0;
     let succeeded = 0;
     let failed = 0;
@@ -1673,8 +1696,8 @@ function batchRunTick_(spreadsheetId, campaignId, maxItemsPerTick) {
       remainingPending++;
 
       const plannedIso = String(rows[i][6] || "");
+      const plannedDateLocal = String(rows[i][7] || "");
       const plannedMs = plannedIso ? new Date(plannedIso).getTime() : 0;
-      const runNowMode = campCfg && campCfg.mode === "run_now";
       if (!runNowMode && plannedMs > nowMs) continue;
 
       if (processed >= maxCount || (Date.now() - startedMs) > maxRunMs) continue;
@@ -1689,6 +1712,28 @@ function batchRunTick_(spreadsheetId, campaignId, maxItemsPerTick) {
       const formId = String(rows[i][3]);
       const formTitle = String(rows[i][4]);
       const formSubIdx = Number(rows[i][5] || 1);
+
+      // Runtime safety guards for scheduled mode
+      if (!runNowMode && plannedDateLocal) {
+        if (excludedDatesSet[plannedDateLocal]) {
+          continue;
+        }
+        const dayParts = plannedDateLocal.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+        if (dayParts) {
+          const vnWd = new Date(Date.UTC(Number(dayParts[1]), Number(dayParts[2]) - 1, Number(dayParts[3]))).getUTCDay();
+          if (excludedWeekdaysSet[vnWd]) {
+            continue;
+          }
+        }
+        const dayMap = completedFormsByDate[plannedDateLocal] || {};
+        if (dayMap[formId]) {
+          continue; // Never submit the same form twice on the same date
+        }
+        if (Object.keys(dayMap).length >= maxFormsPerDay) {
+          continue; // Daily maxFormsPerDay cap already reached
+        }
+      }
+
       const projectedScore = rows[i][11] === "" ? null : Number(rows[i][11]);
       let rawFieldMap = {};
       let rawQuizMap = {};
@@ -1751,6 +1796,10 @@ function batchRunTick_(spreadsheetId, campaignId, maxItemsPerTick) {
         succeeded++;
         remainingPending--;
         doneKeys[subKey] = true;
+        if (plannedDateLocal) {
+          if (!completedFormsByDate[plannedDateLocal]) completedFormsByDate[plannedDateLocal] = {};
+          completedFormsByDate[plannedDateLocal][formId] = true;
+        }
       } catch (err) {
         const errMsg = err.toString();
         const retries = Number(rows[i][10] || 0) + 1;

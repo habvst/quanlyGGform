@@ -20,6 +20,7 @@ import {
   BatchCampaignPreset,
   BatchDashboardSnapshot,
   BatchDryRunResult,
+  BatchEvalTimeConfig,
   BatchFieldValueRule,
   BatchFormExecutionPlan,
   BatchFormMetadata,
@@ -31,6 +32,7 @@ import {
   getDefaultVnStartTimeLocal,
   getDefaultVnTodayDateLocal,
   groupUngradedQuestions,
+  isEvaluationTimeField,
   mergeSharedFieldGroups,
 } from '../../lib/batchAutomationEngine';
 import {
@@ -72,6 +74,11 @@ const STEP_LABELS = [
 
 function createEmptyCampaign(): BatchCampaignConfig {
   const nowIso = new Date().toISOString();
+  const today = getDefaultVnTodayDateLocal();
+  const defaultEndDate = new Date(
+    new Date(`${today}T00:00:00+07:00`).getTime() + 30 * 24 * 60 * 60 * 1000 + 7 * 60 * 60 * 1000
+  );
+  const endStr = `${defaultEndDate.getUTCFullYear()}-${String(defaultEndDate.getUTCMonth() + 1).padStart(2, '0')}-${String(defaultEndDate.getUTCDate()).padStart(2, '0')}`;
   return {
     campaignId: generateCampaignId(),
     campaignName: '',
@@ -80,10 +87,17 @@ function createEmptyCampaign(): BatchCampaignConfig {
     createdAt: nowIso,
     updatedAt: nowIso,
     startTimeLocal: getDefaultVnStartTimeLocal(),
+    scheduleStartDate: today,
+    scheduleEndDate: endStr,
+    maxFormsPerDay: 3,
+    excludedDates: [],
+    excludedWeekdays: [],
+    scheduleSeed: 1,
+    scheduleLocked: false,
     windowStart: '08:00',
     windowEnd: '17:30',
     cooldownSeconds: 20,
-    maxDurationDays: 30,
+    maxDurationDays: 365,
     selectedFormIds: [],
     formPlans: [],
     sharedFields: [],
@@ -178,6 +192,9 @@ export const BatchAutomationModule: React.FC<BatchAutomationModuleProps> = ({
               order: idx,
               targetCount: 1,
               minGapDays: 0,
+              maxPerMonth: 0,
+              evalMinGapDays: 0,
+              evalMaxPerMonth: 0,
               scoreTargetEnabled: Boolean(meta?.isQuiz && maxAuto > 0),
               minScore: meta?.isQuiz ? Math.max(0, Math.round(maxAuto * 0.6 * 10) / 10) : 0,
               maxScore: meta?.isQuiz ? maxAuto : 0,
@@ -185,12 +202,48 @@ export const BatchAutomationModule: React.FC<BatchAutomationModuleProps> = ({
           );
         });
 
+        const detectedEvalField = grouped.sharedFields.find((f) => isEvaluationTimeField(f));
+        const defaultEndDateObj = new Date(
+          new Date(`${today}T00:00:00+07:00`).getTime() + 30 * 24 * 60 * 60 * 1000 + 7 * 60 * 60 * 1000
+        );
+        const defaultEndStr = `${defaultEndDateObj.getUTCFullYear()}-${String(defaultEndDateObj.getUTCMonth() + 1).padStart(2, '0')}-${String(defaultEndDateObj.getUTCDate()).padStart(2, '0')}`;
+        const existingEvalRule = detectedEvalField
+          ? prev.fieldValues[detectedEvalField.fieldKey]
+          : undefined;
+        const nextEvalAllocation: BatchEvalTimeConfig | undefined = detectedEvalField
+          ? prev.evalTimeAllocation && prev.evalTimeAllocation.fieldKey === detectedEvalField.fieldKey
+            ? prev.evalTimeAllocation
+            : {
+                enabled: true,
+                fieldKey: detectedEvalField.fieldKey,
+                startDate: existingEvalRule?.dateStart || today,
+                endDate: existingEvalRule?.dateEnd || defaultEndStr,
+                timeStart: existingEvalRule?.timeStart || '07:00',
+                timeEnd: existingEvalRule?.timeEnd || '17:00',
+                maxFormsPerDay: 3,
+                excludedDates: [],
+                excludedWeekdays: [],
+                seed: 1,
+                locked: false,
+              }
+          : undefined;
+        if (detectedEvalField && nextEvalAllocation && nextFieldValues[detectedEvalField.fieldKey]) {
+          nextFieldValues[detectedEvalField.fieldKey] = {
+            ...nextFieldValues[detectedEvalField.fieldKey],
+            dateStart: nextEvalAllocation.startDate,
+            dateEnd: nextEvalAllocation.endDate,
+            timeStart: nextEvalAllocation.timeStart,
+            timeEnd: nextEvalAllocation.timeEnd,
+          };
+        }
+
         return {
           ...prev,
           sharedFields: grouped.sharedFields,
           nearMatchSuggestions: grouped.nearMatchSuggestions,
           fieldValues: nextFieldValues,
           formPlans: nextPlans,
+          evalTimeAllocation: nextEvalAllocation,
           updatedAt: new Date().toISOString(),
         };
       });
@@ -297,17 +350,71 @@ export const BatchAutomationModule: React.FC<BatchAutomationModuleProps> = ({
 
   // Step 4 & 5 updates
   const handleUpdateCampaign = (patch: Partial<BatchCampaignConfig>) => {
+    if (patch.mode && patch.mode !== campaign.mode) {
+      const hasEval = campaign.sharedFields.some(
+        (f) =>
+          f.members.some((m) => campaign.selectedFormIds.includes(m.formId)) &&
+          isEvaluationTimeField(f)
+      );
+      if (hasEval) {
+        if (patch.mode === 'scheduled') {
+          onNotify(
+            'info',
+            'Mục "Thời gian đánh giá" ở Bước 3 đã chuyển sang tự động nhập theo thời gian gửi phản hồi của lịch Apps Script.',
+            'Đã đồng bộ Thời gian đánh giá'
+          );
+        } else {
+          onNotify(
+            'info',
+            'Bạn có thể quay lại Bước 3 để cấu hình khoảng Thời gian đánh giá độc lập.',
+            'Đã tách riêng Thời gian đánh giá'
+          );
+        }
+      }
+    }
     setCampaign((prev) => ({ ...prev, ...patch }));
     if (!('authorizedConfirmed' in patch) && !('campaignName' in patch)) {
       setDryRunResult(null);
     }
   };
 
+  const handleUpdateEvalConfig = (next: BatchEvalTimeConfig) => {
+    setCampaign((prev) => {
+      const existingRule = prev.fieldValues[next.fieldKey];
+      const nextFieldValues = existingRule
+        ? {
+            ...prev.fieldValues,
+            [next.fieldKey]: {
+              ...existingRule,
+              dateStart: next.startDate,
+              dateEnd: next.endDate,
+              timeStart: next.timeStart,
+              timeEnd: next.timeEnd,
+            },
+          }
+        : prev.fieldValues;
+      return {
+        ...prev,
+        evalTimeAllocation: next,
+        fieldValues: nextFieldValues,
+      };
+    });
+    setDryRunResult(null);
+  };
+
   const handleUpdateFormPlan = (formId: string, patch: Partial<BatchFormExecutionPlan>) => {
-    setCampaign((prev) => ({
-      ...prev,
-      formPlans: prev.formPlans.map((p) => (p.formId === formId ? { ...p, ...patch } : p)),
-    }));
+    setCampaign((prev) => {
+      const touchesEval =
+        'targetCount' in patch || 'evalMinGapDays' in patch || 'evalMaxPerMonth' in patch;
+      return {
+        ...prev,
+        formPlans: prev.formPlans.map((p) => (p.formId === formId ? { ...p, ...patch } : p)),
+        evalTimeAllocation:
+          touchesEval && prev.evalTimeAllocation
+            ? { ...prev.evalTimeAllocation, locked: false }
+            : prev.evalTimeAllocation,
+      };
+    });
     setDryRunResult(null);
   };
 
@@ -696,7 +803,12 @@ export const BatchAutomationModule: React.FC<BatchAutomationModuleProps> = ({
               sharedFields={campaign.sharedFields}
               fieldValues={campaign.fieldValues}
               presets={presets}
+              campaign={campaign}
+              selectedMetas={selectedMetas}
               onChangeRule={handleChangeRule}
+              onUpdateEvalConfig={handleUpdateEvalConfig}
+              onUpdateFormPlan={handleUpdateFormPlan}
+              onSwitchToRunNow={() => handleUpdateCampaign({ mode: 'run_now' })}
               onSavePreset={handleSavePreset}
               onApplyPreset={handleApplyPreset}
               onDeletePreset={handleDeletePreset}

@@ -235,7 +235,10 @@ export interface BatchFormExecutionPlan {
   formId: string;
   order: number;
   targetCount: number;
-  minGapDays: number;
+  minGapDays: number; // Submission schedule gap (Step 4)
+  maxPerMonth?: number; // Max/target submissions per month for this form (Step 4, 0 = unlimited)
+  evalMinGapDays?: number; // Evaluation date/time answer gap (Step 3)
+  evalMaxPerMonth?: number; // Max/target evaluations per month for this form (Step 3, 0 = unlimited)
   scoreTargetEnabled: boolean;
   minScore: number;
   maxScore: number;
@@ -307,6 +310,7 @@ export interface BatchScheduleItem {
   plannedIso: string;
   plannedDateLocal: string; // YYYY-MM-DD (UTC+7)
   plannedTimeLocal: string; // HH:mm (UTC+7)
+  gapFromPrevDays?: number | null; // Days since previous submission of the same form
   status: BatchSubmissionStatus;
   retryCount: number;
   fieldValuesMap: Record<string, string>; // questionId -> string value (CHECKBOX uses JSON array string or joined)
@@ -355,6 +359,13 @@ export interface BatchCampaignConfig {
   createdAt: string;
   updatedAt: string;
   startTimeLocal: string; // YYYY-MM-DDTHH:mm (UTC+7)
+  scheduleStartDate?: string; // YYYY-MM-DD (UTC+7)
+  scheduleEndDate?: string; // YYYY-MM-DD (UTC+7)
+  maxFormsPerDay?: number; // Max distinct forms per day (scheduled mode)
+  excludedDates?: string[]; // Specific excluded dates YYYY-MM-DD
+  excludedWeekdays?: number[]; // Excluded weekdays (0 = Sunday .. 6 = Saturday)
+  scheduleSeed?: number; // Seed for "Phân bổ lại lịch"
+  scheduleLocked?: boolean; // True after user explicitly confirms current schedule
   windowStart: string; // HH:mm
   windowEnd: string; // HH:mm
   cooldownSeconds: number;
@@ -364,12 +375,109 @@ export interface BatchCampaignConfig {
   sharedFields: BatchSharedField[];
   nearMatchSuggestions: BatchNearMatchSuggestion[];
   fieldValues: Record<string, BatchFieldValueRule>;
+  evalTimeAllocation?: BatchEvalTimeConfig;
   authorizedConfirmed: boolean;
   dryRunVerifiedAt?: string;
   estimatedEndLocal?: string;
   totalPlanned: number;
   completedCount: number;
   failedCount: number;
+}
+
+export interface BatchEvalTimeConfig {
+  enabled: boolean;
+  fieldKey: string;
+  startDate: string; // YYYY-MM-DD (UTC+7)
+  endDate: string; // YYYY-MM-DD (UTC+7)
+  timeStart: string; // HH:mm
+  timeEnd: string; // HH:mm
+  minTimeGapMinutes?: number; // Optional minimum gap when TIME-only
+  maxFormsPerDay: number; // Max distinct forms sharing same evaluation date
+  excludedDates: string[]; // YYYY-MM-DD[]
+  excludedWeekdays: number[]; // 0 = CN .. 6 = T7
+  seed: number;
+  locked: boolean;
+}
+
+export interface BatchEvalTimeEntry {
+  formId: string;
+  formTitle: string;
+  questionId: string;
+  formSubmissionIndex: number; // 1-based
+  dateLocal: string; // YYYY-MM-DD
+  timeLocal: string; // HH:mm
+  formattedValue: string; // Exact value matching question type (DATE / TIME / DATETIME)
+  questionType: BatchQuestionType;
+  gapFromPrevDays: number | null;
+}
+
+export interface BatchEvalTimeResult {
+  feasible: boolean;
+  totalRequested: number;
+  totalAllocated: number;
+  totalDaysInRange: number;
+  validDaysCount: number;
+  excludedDaysCount: number;
+  maxFormsPerDay: number;
+  validDates: string[];
+  excludedDatesInRange: string[];
+  entries: BatchEvalTimeEntry[];
+  lookupByFormAndIndex: Record<string, BatchEvalTimeEntry>; // key: `${formId}::${formSubmissionIndex}`
+  formDiagnostics: BatchScheduleFormDiagnostic[];
+  dailySummaries: BatchScheduleDaySummary[];
+  errors: string[];
+  warnings: string[];
+  suggestions: string[];
+}
+
+export interface BatchScheduleFormDiagnostic {
+  formId: string;
+  formTitle: string;
+  requestedCount: number;
+  minGapDays: number;
+  maxPerMonth?: number;
+  actualMinPerMonth?: number | null;
+  actualMaxPerMonth?: number | null;
+  monthCounts?: Record<string, number>;
+  maxPossibleCount: number;
+  feasible: boolean;
+  reason?: string;
+  actualMinGapDays: number | null;
+  actualMaxGapDays: number | null;
+  actualAvgGapDays: number | null;
+  scheduledDates: string[];
+}
+
+export interface BatchScheduleDaySummary {
+  dateLocal: string;
+  isExcluded: boolean;
+  exclusionReason?: 'weekday' | 'date';
+  formIds: string[];
+  formTitles: string[];
+  count: number;
+}
+
+export interface BatchScheduleResult {
+  items: Omit<
+    BatchScheduleItem,
+    'fieldValuesMap' | 'fieldDisplayMap' | 'quizAnswersMap' | 'projectedScore' | 'actualScore' | 'scoreStatus'
+  >[];
+  feasible: boolean;
+  totalPlanned: number;
+  totalRequested: number;
+  estimatedDays: number;
+  estimatedEndLocal: string;
+  totalDaysInRange: number;
+  validDaysCount: number;
+  excludedDaysCount: number;
+  maxFormsPerDay: number;
+  validDates: string[];
+  excludedDatesInRange: string[];
+  formDiagnostics: BatchScheduleFormDiagnostic[];
+  dailySummaries: BatchScheduleDaySummary[];
+  errors: string[];
+  warnings: string[];
+  suggestions: string[];
 }
 
 export interface BatchDryRunIssue {
