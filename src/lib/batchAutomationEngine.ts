@@ -443,12 +443,13 @@ export function generateInterleavedSchedule(
     .filter((p) => campaign.selectedFormIds.includes(p.formId) && p.targetCount > 0)
     .sort((a, b) => a.order - b.order);
 
+  const isRunNow = campaign.mode === 'run_now';
   const trackers: Tracker[] = orderedPlans.map((p, idx) => ({
     formId: p.formId,
     formTitle: formMetaMap.get(p.formId)?.title || p.formId,
     order: idx,
     targetCount: Math.max(0, Math.floor(p.targetCount)),
-    minGapDays: Math.max(0, Math.floor(p.minGapDays)),
+    minGapDays: isRunNow ? 0 : Math.max(0, Math.floor(p.minGapDays)),
     sentCount: 0,
     nextEligibleDateLocal: startParts.dateLocal,
   }));
@@ -563,7 +564,7 @@ export function generateInterleavedSchedule(
 
   if (campaign.maxDurationDays > 0 && estimatedDays > campaign.maxDurationDays) {
     warnings.push(
-      `Thời gian hoàn thành dự kiến (${estimatedDays} ngày) vượt quá giới hạn mong muốn (${campaign.maxDurationDays} ngày). Hãy giảm khoảng cách ngày tối thiểu hoặc giảm số lượt gửi.`
+      `Thời gian hoàn thành dự kiến (${estimatedDays} ngày) vượt quá ngưỡng cảnh báo hiện tại (${campaign.maxDurationDays} ngày). Nếu bạn chủ động muốn chạy dài ngày, hãy tăng mục "Cảnh báo nếu vượt (ngày)" (ví dụ: 365); ngược lại hãy giảm khoảng cách ngày tối thiểu hoặc số lượt gửi.`
     );
   }
 
