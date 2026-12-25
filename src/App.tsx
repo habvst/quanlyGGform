@@ -2756,7 +2756,7 @@ export default function App() {
                       }
                     />
                   ) : (
-                    <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 sm:gap-5">
+                    <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,310px),1fr))] gap-4 sm:gap-5">
                       {filteredForms.map(form => (
                         <FormCard
                           key={form.id}

@@ -125,29 +125,97 @@ function timestampsMatch(a: string, b: string): boolean {
 }
 
 /**
+ * Check if two sheet header lists have the same normalized sequence of column headers.
+ */
+function headersAlignByIndex(a: string[], b: string[]): boolean {
+  if (!a.length || !b.length) return false;
+  const maxLen = Math.max(a.length, b.length);
+  for (let i = 0; i < maxLen; i++) {
+    if (normHeader(a[i] || '') !== normHeader(b[i] || '')) return false;
+  }
+  return true;
+}
+
+/**
  * Strictly match a NormalizedHospitalResponse against live Google Sheet rows.
+ * Uses positional column-index matching against the scanned source row whenever available
+ * (immune to duplicate column headers such as repeated "Đạt / Không đạt" or "Ghi chú" columns).
  * Never guesses on partial mismatches — returns matching unclaimed 0-based row indices.
  */
 function findExactLiveSheetRowMatches(
   liveHeaders: string[],
   liveRows: string[][],
   resp: NormalizedHospitalResponse,
-  claimedIndices: Set<number>
+  claimedIndices: Set<number>,
+  sourceDataset?: CollectedFormDataset,
+  sourceRowIndex?: number
 ): number[] {
   const tsCol = findTimestampColIndex(liveHeaders);
   const emailCol = findEmailColIndex(liveHeaders);
 
-  const headerIdxMap = new Map<string, number>();
-  liveHeaders.forEach((h, i) => {
+  // Preferred path: exact positional row comparison from scanned dataset (handles duplicate headers 100%)
+  if (
+    sourceDataset &&
+    sourceRowIndex !== undefined &&
+    sourceRowIndex >= 0 &&
+    sourceRowIndex < sourceDataset.rows.length &&
+    headersAlignByIndex(sourceDataset.headers, liveHeaders)
+  ) {
+    const expectedRow = sourceDataset.rows[sourceRowIndex] || [];
+    const expectedLen = Math.max(expectedRow.length, liveHeaders.length);
+    const matches: number[] = [];
+
+    for (let i = 0; i < liveRows.length; i++) {
+      if (claimedIndices.has(i)) continue;
+      const row = liveRows[i];
+      if (!Array.isArray(row) || row.every((c) => !normCell(c))) continue;
+
+      let mismatch = false;
+      let nonEmptyMatched = 0;
+      const colLimit = Math.max(expectedLen, row.length);
+      for (let c = 0; c < colLimit; c++) {
+        const exp = normCell(String(expectedRow[c] ?? ''));
+        const live = normCell(String(row[c] ?? ''));
+        if (c === tsCol) {
+          if (!timestampsMatch(live, exp)) {
+            mismatch = true;
+            break;
+          }
+        } else if (c === emailCol && exp && live) {
+          if (live.toLowerCase() !== exp.toLowerCase()) {
+            mismatch = true;
+            break;
+          }
+        } else if (live !== exp) {
+          mismatch = true;
+          break;
+        }
+        if (exp.length > 0) nonEmptyMatched += 1;
+      }
+      if (!mismatch && nonEmptyMatched > 0) {
+        matches.push(i);
+      }
+    }
+    return matches;
+  }
+
+  // Fallback path: header->value matching (skipping ambiguous duplicate column headers)
+  const headerCounts = new Map<string, number>();
+  liveHeaders.forEach((h) => {
     const key = normHeader(h);
-    if (key && !headerIdxMap.has(key)) headerIdxMap.set(key, i);
+    if (key) headerCounts.set(key, (headerCounts.get(key) || 0) + 1);
   });
 
-  // Collect exact comparable header->value pairs from answersByHeader
+  const uniqueHeaderIdxMap = new Map<string, number>();
+  liveHeaders.forEach((h, i) => {
+    const key = normHeader(h);
+    if (key && headerCounts.get(key) === 1) uniqueHeaderIdxMap.set(key, i);
+  });
+
   const answerChecks: Array<{ colIdx: number; expected: string }> = [];
   Object.entries(resp.answersByHeader || {}).forEach(([h, val]) => {
     const key = normHeader(h);
-    const colIdx = headerIdxMap.get(key);
+    const colIdx = uniqueHeaderIdxMap.get(key);
     if (colIdx !== undefined && colIdx !== tsCol && colIdx !== emailCol) {
       answerChecks.push({ colIdx, expected: normCell(val) });
     }
@@ -161,19 +229,16 @@ function findExactLiveSheetRowMatches(
     const row = liveRows[i];
     if (!Array.isArray(row) || row.every((c) => !normCell(c))) continue;
 
-    // 1. Check timestamp when both sides have one
     if (tsCol >= 0 && resp.submittedAtRaw) {
       const liveTs = String(row[tsCol] ?? '');
       if (!timestampsMatch(liveTs, resp.submittedAtRaw)) continue;
     }
 
-    // 2. Check email when both sides have one
     if (emailCol >= 0 && expectedEmail) {
       const liveEmail = normCell(String(row[emailCol] ?? '')).toLowerCase();
       if (liveEmail && liveEmail !== expectedEmail) continue;
     }
 
-    // 3. Check exact answer cell equality
     let mismatch = false;
     let matchedNonEmpty = 0;
     for (const check of answerChecks) {
@@ -186,7 +251,6 @@ function findExactLiveSheetRowMatches(
     }
     if (mismatch) continue;
 
-    // Ensure at least timestamp OR non-empty answer cell anchored the match
     const hasTsAnchor = tsCol >= 0 && Boolean(resp.submittedAtRaw);
     if (!hasTsAnchor && matchedNonEmpty === 0) continue;
 
@@ -218,15 +282,69 @@ async function deleteSingleFormResponseViaAppsScript(
       }),
     });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok || data?.status === 'error') {
+    if (!res.ok || data?.status !== 'success') {
       return {
         ok: false,
-        error: data?.error || `Apps Script trả về HTTP ${res.status}`,
+        error: data?.error || `Apps Script trả về HTTP ${res.status} (${data?.status || 'unknown'})`,
       };
     }
     return { ok: true };
   } catch (err: any) {
     return { ok: false, error: err?.message || 'Lỗi kết nối Apps Script proxy.' };
+  }
+}
+
+/**
+ * Call Apps Script Web App proxy to delete a chunk of Google Form responseIds in one FormApp.openById call.
+ * Returns `unsupportedAction: true` when an older deployed Apps Script doesn't recognize `delete_responses`.
+ */
+async function deleteFormResponsesChunkViaAppsScript(
+  appsScriptUrl: string,
+  formId: string,
+  responseIds: string[]
+): Promise<{
+  deletedIds: string[];
+  failedIds: string[];
+  error?: string;
+  unsupportedAction?: boolean;
+}> {
+  try {
+    const res = await fetch('/api/apps-script-proxy', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        url: appsScriptUrl.trim(),
+        payload: {
+          action: 'delete_responses',
+          formId,
+          responseIds,
+        },
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    const rawErr = String(data?.error || '');
+    if (res.ok && /Action không được hỗ trợ|delete_responses/i.test(rawErr)) {
+      return { deletedIds: [], failedIds: responseIds, error: rawErr, unsupportedAction: true };
+    }
+    if (!res.ok || (data?.status !== 'success' && data?.status !== 'partial')) {
+      return {
+        deletedIds: [],
+        failedIds: responseIds,
+        error: rawErr || `Apps Script trả về HTTP ${res.status} (${data?.status || 'unknown'})`,
+      };
+    }
+    const failedSet = new Set<string>(Array.isArray(data?.failedIds) ? data.failedIds.map(String) : []);
+    return {
+      deletedIds: responseIds.filter((id) => !failedSet.has(id)),
+      failedIds: responseIds.filter((id) => failedSet.has(id)),
+      error: rawErr || undefined,
+    };
+  } catch (err: any) {
+    return {
+      deletedIds: [],
+      failedIds: responseIds,
+      error: err?.message || 'Lỗi kết nối Apps Script proxy.',
+    };
   }
 }
 
@@ -352,36 +470,93 @@ export async function executeBatchDeleteResponses(params: {
 
       let scriptErrCount = 0;
       let skippedNoIdCount = 0;
+      let sampleScriptError = '';
+      const itemsWithId: Array<{ item: NormalizedHospitalResponse; realId: string }> = [];
+
       for (const it of formItems) {
         const realId = formApiResponseIdByUid.get(it.uid);
         if (!realId) {
           skippedNoIdCount += 1;
           continue;
         }
-        const delRes = await deleteSingleFormResponseViaAppsScript(cleanScriptUrl, formId, realId);
-        if (delRes.ok) {
-          formDeletedCount += 1;
-          if (!linkedSheetId) {
-            formSucceededUids.add(it.uid);
+        itemsWithId.push({ item: it, realId });
+      }
+
+      // Send in chunks of 25 using batch `delete_responses` (with automatic fallback to legacy `delete_response`)
+      const CHUNK_SIZE = 25;
+      let useLegacySingle = false;
+      for (let i = 0; i < itemsWithId.length; i += CHUNK_SIZE) {
+        const chunk = itemsWithId.slice(i, i + CHUNK_SIZE);
+        if (!useLegacySingle) {
+          const batchRes = await deleteFormResponsesChunkViaAppsScript(
+            cleanScriptUrl,
+            formId,
+            chunk.map((c) => c.realId)
+          );
+          if (batchRes.unsupportedAction) {
+            useLegacySingle = true;
+          } else {
+            const deletedSet = new Set(batchRes.deletedIds);
+            if (batchRes.error && !sampleScriptError) {
+              sampleScriptError = batchRes.error;
+            }
+            for (const entry of chunk) {
+              if (deletedSet.has(entry.realId)) {
+                formDeletedCount += 1;
+                if (!linkedSheetId) {
+                  formSucceededUids.add(entry.item.uid);
+                }
+              } else {
+                scriptErrCount += 1;
+                if (!linkedSheetId) {
+                  failedItems.push({
+                    uid: entry.item.uid,
+                    label: describeResponse(entry.item),
+                    reason: batchRes.error || 'Lỗi xóa trên Google Forms.',
+                  });
+                }
+              }
+            }
+            continue;
           }
-        } else {
-          scriptErrCount += 1;
-          if (!linkedSheetId) {
-            failedItems.push({
-              uid: it.uid,
-              label: describeResponse(it),
-              reason: delRes.error || 'Lỗi xóa trên Google Forms.',
-            });
+        }
+
+        // Legacy fallback: single `delete_response` calls
+        for (const entry of chunk) {
+          const delRes = await deleteSingleFormResponseViaAppsScript(
+            cleanScriptUrl,
+            formId,
+            entry.realId
+          );
+          if (delRes.ok) {
+            formDeletedCount += 1;
+            if (!linkedSheetId) {
+              formSucceededUids.add(entry.item.uid);
+            }
+          } else {
+            scriptErrCount += 1;
+            if (delRes.error && !sampleScriptError) {
+              sampleScriptError = delRes.error;
+            }
+            if (!linkedSheetId) {
+              failedItems.push({
+                uid: entry.item.uid,
+                label: describeResponse(entry.item),
+                reason: delRes.error || 'Lỗi xóa trên Google Forms.',
+              });
+            }
           }
         }
       }
+
       if (skippedNoIdCount > 0) {
         formNoteParts.push(
           `${skippedNoIdCount} phản hồi chưa đối chiếu được responseId duy nhất trên Google Forms.`
         );
       }
       if (scriptErrCount > 0) {
-        formNoteParts.push(`Lỗi xóa qua Apps Script: ${scriptErrCount} mục.`);
+        const detail = sampleScriptError ? ` (Chi tiết: ${sampleScriptError})` : '';
+        formNoteParts.push(`Lỗi xóa qua Apps Script: ${scriptErrCount} mục.${detail}`);
       }
     } else {
       formNoteParts.push('Chưa liên kết Apps Script — chỉ xóa trên Google Sheets.');
@@ -395,12 +570,25 @@ export async function executeBatchDeleteResponses(params: {
         const rowsToDelete: number[] = [];
         const matchedItems: NormalizedHospitalResponse[] = [];
 
+        // Build responseId -> rowIndex lookup on the scanned dataset for positional matching
+        const sourceRowIdxByRespId = new Map<string, number>();
+        if (meta && Array.isArray(meta.responseIds)) {
+          meta.responseIds.forEach((rid, idx) => {
+            if (rid && !sourceRowIdxByRespId.has(rid)) {
+              sourceRowIdxByRespId.set(rid, idx);
+            }
+          });
+        }
+
         for (const it of formItems) {
+          const srcIdx = sourceRowIdxByRespId.get(it.responseId);
           const candidates = findExactLiveSheetRowMatches(
             liveSheet.headers,
             liveSheet.rows,
             it,
-            claimed
+            claimed,
+            meta,
+            srcIdx
           );
           if (candidates.length >= 1) {
             const picked = candidates[0];

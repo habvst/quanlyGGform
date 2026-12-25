@@ -1947,6 +1947,33 @@ function doPost(e) {
       FormApp.openById(formId).deleteResponse(params.responseId);
       return jsonOk_({ status: "success", message: "Đã xóa thành công trong Form!" });
     }
+    if (action === "delete_responses" && formId && Array.isArray(params.responseIds)) {
+      const targetForm = FormApp.openById(formId);
+      let deletedCount = 0;
+      const failedIds = [];
+      const errors = [];
+      for (let i = 0; i < params.responseIds.length; i++) {
+        const rid = String(params.responseIds[i] || "").trim();
+        if (!rid) continue;
+        try {
+          targetForm.deleteResponse(rid);
+          deletedCount += 1;
+        } catch (delErr) {
+          failedIds.push(rid);
+          if (errors.length < 5) {
+            errors.push(delErr.toString());
+          }
+        }
+      }
+      return jsonOk_({
+        status: failedIds.length === 0 ? "success" : deletedCount > 0 ? "partial" : "error",
+        deletedCount: deletedCount,
+        failedCount: failedIds.length,
+        failedIds: failedIds,
+        error: errors.length > 0 ? errors[0] : "",
+        errors: errors
+      });
+    }
     if (action === "delete_all_responses" && formId) {
       FormApp.openById(formId).deleteAllResponses();
       return jsonOk_({ status: "success", message: "Đã xóa toàn bộ phản hồi trong Form thành công!" });
