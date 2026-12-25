@@ -5,6 +5,7 @@
 
 import React, { useState } from 'react';
 import {
+  AlertTriangle,
   CheckCircle2,
   Download,
   ExternalLink,
@@ -22,6 +23,9 @@ import { exportBatchReportExcel } from '../../lib/batchAutomationApi';
 interface BatchExecutionDashboardProps {
   snapshot: BatchDashboardSnapshot | null;
   isBusy: boolean;
+  authExpired?: boolean;
+  isReauthing?: boolean;
+  onReauth?: () => void;
   onRefresh: () => void;
   onAction: (action: 'batch_start' | 'batch_pause' | 'batch_resume' | 'batch_stop' | 'batch_retry_failed' | 'batch_run_tick') => void;
   onBackToWizard: () => void;
@@ -40,6 +44,9 @@ const STATUS_STYLE: Record<string, { label: string; cls: string }> = {
 export const BatchExecutionDashboard: React.FC<BatchExecutionDashboardProps> = ({
   snapshot,
   isBusy,
+  authExpired = false,
+  isReauthing = false,
+  onReauth,
   onRefresh,
   onAction,
   onBackToWizard,
@@ -78,7 +85,7 @@ export const BatchExecutionDashboard: React.FC<BatchExecutionDashboardProps> = (
           <div className="space-y-1">
             <div className="flex flex-wrap items-center gap-2">
               <h3 className="font-display font-bold text-lg text-[#172B3A]">{c.campaignName}</h3>
-              <span className={`px-2.5 py-0.5 rounded-lg border text-xs font-bold ${statusInfo.cls}`}>
+              <span className={`px-2.5 py-0.5 rounded-lg border text-xs font-bold whitespace-nowrap inline-block ${statusInfo.cls}`}>
                 {statusInfo.label}
               </span>
             </div>
@@ -104,7 +111,7 @@ export const BatchExecutionDashboard: React.FC<BatchExecutionDashboardProps> = (
               <>
                 <button
                   type="button"
-                  disabled={isBusy}
+                  disabled={isBusy || authExpired}
                   onClick={() => onAction('batch_run_tick')}
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0F766E] hover:bg-[#0D5E58] text-white text-xs font-bold cursor-pointer disabled:opacity-50"
                 >
@@ -113,7 +120,7 @@ export const BatchExecutionDashboard: React.FC<BatchExecutionDashboardProps> = (
                 </button>
                 <button
                   type="button"
-                  disabled={isBusy}
+                  disabled={isBusy || authExpired}
                   onClick={() => onAction('batch_pause')}
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
                 >
@@ -126,7 +133,7 @@ export const BatchExecutionDashboard: React.FC<BatchExecutionDashboardProps> = (
             {(c.status === 'paused' || c.status === 'ready') && (
               <button
                 type="button"
-                disabled={isBusy}
+                disabled={isBusy || authExpired}
                 onClick={() => onAction(c.status === 'paused' ? 'batch_resume' : 'batch_start')}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
               >
@@ -138,7 +145,7 @@ export const BatchExecutionDashboard: React.FC<BatchExecutionDashboardProps> = (
             {failedCount > 0 && (
               <button
                 type="button"
-                disabled={isBusy}
+                disabled={isBusy || authExpired}
                 onClick={() => setConfirmAction('batch_retry_failed')}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
               >
@@ -150,7 +157,7 @@ export const BatchExecutionDashboard: React.FC<BatchExecutionDashboardProps> = (
             {(c.status === 'running' || c.status === 'paused') && (
               <button
                 type="button"
-                disabled={isBusy}
+                disabled={isBusy || authExpired}
                 onClick={() => setConfirmAction('batch_stop')}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
               >
@@ -161,12 +168,12 @@ export const BatchExecutionDashboard: React.FC<BatchExecutionDashboardProps> = (
 
             <button
               type="button"
-              disabled={isBusy}
-              onClick={onRefresh}
+              disabled={isBusy || isReauthing}
+              onClick={authExpired && onReauth ? onReauth : onRefresh}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-[#172B3A] cursor-pointer disabled:opacity-50"
             >
-              <RefreshCw className={`h-3.5 w-3.5 ${isBusy ? 'animate-spin' : ''}`} />
-              Làm mới
+              <RefreshCw className={`h-3.5 w-3.5 ${isBusy || isReauthing ? 'animate-spin' : ''}`} />
+              {authExpired ? 'Đăng nhập lại' : 'Làm mới'}
             </button>
 
             <button
@@ -179,6 +186,41 @@ export const BatchExecutionDashboard: React.FC<BatchExecutionDashboardProps> = (
             </button>
           </div>
         </div>
+
+        {/* Expired OAuth Banner */}
+        {authExpired && (
+          <div className="rounded-xl border border-amber-200 bg-amber-50 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
+              <div className="text-xs text-amber-900 space-y-0.5">
+                <p className="font-bold">Phiên đăng nhập Google đã hết hạn (HTTP 401)</p>
+                <p className="text-amber-800">
+                  Hệ thống đã tạm dừng tự động làm mới để tránh lỗi liên tục. Chiến dịch vẫn tiếp tục chạy ngầm trên Google Apps Script — hãy đăng nhập lại để cập nhật tiến độ trực tiếp.
+                </p>
+              </div>
+            </div>
+            {onReauth && (
+              <button
+                type="button"
+                disabled={isReauthing}
+                onClick={onReauth}
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold shrink-0 cursor-pointer disabled:opacity-50"
+              >
+                {isReauthing ? (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    Đang đăng nhập...
+                  </>
+                ) : (
+                  <>
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    Đăng nhập lại Google
+                  </>
+                )}
+              </button>
+            )}
+          </div>
+        )}
 
         {/* KPI Grid */}
         <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
@@ -316,8 +358,8 @@ export const BatchExecutionDashboard: React.FC<BatchExecutionDashboardProps> = (
                     <td className="px-3 py-2.5 font-mono text-[11px] text-[#64748B] max-w-[160px] truncate">
                       {s.responseId || '—'}
                     </td>
-                    <td className="px-3 py-2.5">
-                      <span className={`px-2 py-0.5 rounded border text-[11px] font-semibold ${st.cls}`}>
+                    <td className="px-3 py-2.5 whitespace-nowrap">
+                      <span className={`px-2 py-0.5 rounded border text-[11px] font-semibold whitespace-nowrap inline-block ${st.cls}`}>
                         {st.label}
                       </span>
                     </td>

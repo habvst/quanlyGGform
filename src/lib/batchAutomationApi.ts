@@ -23,6 +23,19 @@ import {
 const PRESETS_STORAGE_KEY = 'medform_batch_presets_v1';
 const CAMPAIGNS_CACHE_KEY = 'medform_batch_campaigns_cache_v1';
 
+export const BATCH_TOKEN_EXPIRED_CODE = 'TOKEN_EXPIRED';
+
+export function isBatchAuthExpiredError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err || '');
+  return msg.includes(BATCH_TOKEN_EXPIRED_CODE);
+}
+
+function createBatchTokenExpiredError(context?: string): Error {
+  return new Error(
+    `${BATCH_TOKEN_EXPIRED_CODE}: Phiên đăng nhập Google đã hết hạn (sau khoảng 50–60 phút). ${context ? `${context} ` : ''}Vui lòng đăng nhập lại Google để tiếp tục.`
+  );
+}
+
 /**
  * Maps a raw Google Forms REST API item to our strongly-typed BatchQuestionItem.
  * Strictly reads real `grading` config — never guesses graded status from title.
@@ -163,11 +176,13 @@ export async function scanFormForBatch(
     if (!res.ok) {
       const errBody = await res.json().catch(() => ({}));
       const msg =
-        res.status === 403
-          ? 'Không có quyền đọc cấu trúc biểu mẫu này.'
-          : res.status === 404
-            ? 'Không tìm thấy biểu mẫu trên Google Drive.'
-            : errBody?.error?.message || `Lỗi HTTP ${res.status}`;
+        res.status === 401
+          ? `${BATCH_TOKEN_EXPIRED_CODE}: Phiên đăng nhập Google đã hết hạn. Vui lòng đăng nhập lại để quét biểu mẫu.`
+          : res.status === 403
+            ? 'Không có quyền đọc cấu trúc biểu mẫu này.'
+            : res.status === 404
+              ? 'Không tìm thấy biểu mẫu trên Google Drive.'
+              : errBody?.error?.message || `Lỗi HTTP ${res.status}`;
       return {
         formId,
         title: fallbackTitle || formId,
@@ -271,7 +286,8 @@ export async function ensureBatchSheetTabs(token: string, spreadsheetId: string)
     { headers: { Authorization: `Bearer ${token}` } }
   );
   if (!metaRes.ok) {
-    throw new Error('Không thể đọc cấu trúc Google Sheet chiến dịch.');
+    if (metaRes.status === 401) throw createBatchTokenExpiredError();
+    throw new Error(`Không thể đọc cấu trúc Google Sheet chiến dịch (HTTP ${metaRes.status}).`);
   }
   const meta = await metaRes.json();
   const existingTitles = new Set<string>(
@@ -296,7 +312,8 @@ export async function ensureBatchSheetTabs(token: string, spreadsheetId: string)
       }
     );
     if (!batchRes.ok) {
-      throw new Error('Không thể tạo đầy đủ 7 trang tính BATCH_* trong Google Sheet.');
+      if (batchRes.status === 401) throw createBatchTokenExpiredError();
+      throw new Error(`Không thể tạo đầy đủ 7 trang tính BATCH_* trong Google Sheet (HTTP ${batchRes.status}).`);
     }
   }
 
@@ -306,7 +323,7 @@ export async function ensureBatchSheetTabs(token: string, spreadsheetId: string)
     values: [BATCH_SHEET_HEADERS[tab]],
   }));
 
-  await fetch(
+  const headerRes = await fetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values:batchUpdate`,
     {
       method: 'POST',
@@ -317,6 +334,10 @@ export async function ensureBatchSheetTabs(token: string, spreadsheetId: string)
       body: JSON.stringify({ valueInputOption: 'RAW', data }),
     }
   );
+  if (!headerRes.ok) {
+    if (headerRes.status === 401) throw createBatchTokenExpiredError();
+    throw new Error(`Không thể ghi tiêu đề 7 trang tính BATCH_* (HTTP ${headerRes.status}).`);
+  }
 }
 
 /**
@@ -501,7 +522,7 @@ export async function saveBatchCampaignToSheets(
     `'${BATCH_SHEET_TABS.FIELD_VALUES}'!A2:Z`,
     `'${BATCH_SHEET_TABS.SCHEDULES}'!A2:Z`,
   ];
-  await fetch(
+  const clearRes = await fetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values:batchClear`,
     {
       method: 'POST',
@@ -512,6 +533,9 @@ export async function saveBatchCampaignToSheets(
       body: JSON.stringify({ ranges: clearRanges }),
     }
   );
+  if (!clearRes.ok && clearRes.status === 401) {
+    throw createBatchTokenExpiredError();
+  }
 
   const data = [
     { range: `'${BATCH_SHEET_TABS.CAMPAIGNS}'!A2`, values: [campaignRow] },
@@ -538,8 +562,11 @@ export async function saveBatchCampaignToSheets(
   );
 
   if (!writeRes.ok) {
+    if (writeRes.status === 401) {
+      throw createBatchTokenExpiredError();
+    }
     const err = await writeRes.json().catch(() => ({}));
-    throw new Error(err?.error?.message || 'Không thể lưu cấu hình chiến dịch vào Google Sheet.');
+    throw new Error(err?.error?.message || `Không thể lưu cấu hình chiến dịch vào Google Sheet (HTTP ${writeRes.status}).`);
   }
 }
 
@@ -586,7 +613,14 @@ export async function loadBatchDashboardSnapshot(
   );
 
   if (!res.ok) {
-    throw new Error('Không thể đọc dữ liệu tiến độ từ Google Sheet chiến dịch.');
+    if (res.status === 401) {
+      throw createBatchTokenExpiredError(
+        'Chiến dịch vẫn tiếp tục chạy ngầm trên Google Apps Script.'
+      );
+    }
+    const errBody = await res.json().catch(() => ({}));
+    const apiMsg = errBody?.error?.message ? `: ${errBody.error.message}` : '';
+    throw new Error(`Không thể đọc dữ liệu tiến độ từ Google Sheet chiến dịch (HTTP ${res.status})${apiMsg}.`);
   }
 
   const body = await res.json();
@@ -731,6 +765,9 @@ export async function callBatchAppsScript(
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok || data?.status === 'error') {
+    if (res.status === 401) {
+      throw createBatchTokenExpiredError();
+    }
     if (res.status === 405) {
       throw new Error(
         data?.error ||

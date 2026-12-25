@@ -36,9 +36,15 @@ import {
   mergeSharedFieldGroups,
 } from '../../lib/batchAutomationEngine';
 import {
+  clearAccessToken,
+  getAccessToken,
+  googleSignIn,
+} from '../../lib/firebase';
+import {
   BatchCampaignPointer,
   callBatchAppsScript,
   createBatchCampaignSpreadsheet,
+  isBatchAuthExpiredError,
   loadBatchCampaignPointers,
   loadBatchDashboardSnapshot,
   loadBatchPresets,
@@ -62,6 +68,7 @@ interface BatchAutomationModuleProps {
   globalAppsScriptUrl: string;
   onNotify: (type: 'success' | 'error' | 'warning' | 'info', message: string, title?: string) => void;
   onOpenAppsScriptGuide: () => void;
+  onReauthGoogle?: () => Promise<string | null>;
 }
 
 const STEP_LABELS = [
@@ -117,6 +124,7 @@ export const BatchAutomationModule: React.FC<BatchAutomationModuleProps> = ({
   globalAppsScriptUrl,
   onNotify,
   onOpenAppsScriptGuide,
+  onReauthGoogle,
 }) => {
   const [viewMode, setViewMode] = useState<'wizard' | 'dashboard' | 'history'>('wizard');
   const [step, setStep] = useState<number>(1);
@@ -127,10 +135,16 @@ export const BatchAutomationModule: React.FC<BatchAutomationModuleProps> = ({
   const [dryRunResult, setDryRunResult] = useState<BatchDryRunResult | null>(null);
   const [isLaunching, setIsLaunching] = useState(false);
   const [isDashBusy, setIsDashBusy] = useState(false);
+  const [authExpired, setAuthExpired] = useState(false);
+  const [isReauthing, setIsReauthing] = useState(false);
   const [presets, setPresets] = useState<BatchCampaignPreset[]>(() => loadBatchPresets());
   const [pointers, setPointers] = useState<BatchCampaignPointer[]>(() => loadBatchCampaignPointers());
   const [activeSpreadsheetId, setActiveSpreadsheetId] = useState<string>('');
   const [snapshot, setSnapshot] = useState<BatchDashboardSnapshot | null>(null);
+
+  useEffect(() => {
+    if (token) setAuthExpired(false);
+  }, [token]);
 
   const selectedMetas = useMemo(
     () =>
@@ -434,13 +448,36 @@ export const BatchAutomationModule: React.FC<BatchAutomationModuleProps> = ({
     }
   };
 
+  const markAuthExpired = useCallback(
+    (message?: string) => {
+      clearAccessToken();
+      setAuthExpired((alreadyExpired) => {
+        if (!alreadyExpired) {
+          onNotify(
+            'warning',
+            message ||
+              'Phiên đăng nhập Google đã hết hạn (sau khoảng 50–60 phút). Chiến dịch vẫn tiếp tục chạy ngầm trên Google Apps Script — vui lòng bấm "Đăng nhập lại Google" để tiếp tục theo dõi.'
+          );
+        }
+        return true;
+      });
+    },
+    [onNotify]
+  );
+
   const refreshDashboard = useCallback(
-    async (ssId?: string) => {
+    async (ssId?: string, overrideToken?: string) => {
       const targetId = ssId || activeSpreadsheetId;
       if (!targetId) return;
+      const effectiveToken = overrideToken || (await getAccessToken()) || '';
+      if (!effectiveToken) {
+        markAuthExpired();
+        return;
+      }
       setIsDashBusy(true);
       try {
-        const snap = await loadBatchDashboardSnapshot(token, targetId);
+        const snap = await loadBatchDashboardSnapshot(effectiveToken, targetId);
+        setAuthExpired(false);
         setSnapshot(snap);
         if (snap.campaign) {
           setPointers(
@@ -456,13 +493,43 @@ export const BatchAutomationModule: React.FC<BatchAutomationModuleProps> = ({
           );
         }
       } catch (err: any) {
-        onNotify('error', err?.message || 'Không thể tải tiến độ chiến dịch.');
+        if (isBatchAuthExpiredError(err)) {
+          markAuthExpired();
+        } else {
+          onNotify('error', err?.message || 'Không thể tải tiến độ chiến dịch.');
+        }
       } finally {
         setIsDashBusy(false);
       }
     },
-    [token, activeSpreadsheetId, onNotify]
+    [activeSpreadsheetId, onNotify, markAuthExpired]
   );
+
+  const handleReauth = useCallback(async () => {
+    setIsReauthing(true);
+    try {
+      let freshToken: string | null = null;
+      if (onReauthGoogle) {
+        freshToken = await onReauthGoogle();
+      } else {
+        const res = await googleSignIn();
+        freshToken = res?.accessToken || null;
+      }
+      if (freshToken) {
+        setAuthExpired(false);
+        onNotify('success', 'Đã gia hạn phiên đăng nhập Google thành công.');
+        if (activeSpreadsheetId) {
+          await refreshDashboard(activeSpreadsheetId, freshToken);
+        }
+      }
+    } catch (err: any) {
+      if (err?.code !== 'auth/popup-closed-by-user') {
+        onNotify('error', err?.message || 'Không thể đăng nhập lại Google.');
+      }
+    } finally {
+      setIsReauthing(false);
+    }
+  }, [onReauthGoogle, activeSpreadsheetId, refreshDashboard, onNotify]);
 
   const handleLaunchCampaign = async () => {
     if (!dryRunResult || !dryRunResult.canExecute) {
@@ -531,7 +598,11 @@ export const BatchAutomationModule: React.FC<BatchAutomationModuleProps> = ({
         );
       }
     } catch (err: any) {
-      onNotify('error', err?.message || 'Lỗi khởi chạy chiến dịch tự động.');
+      if (isBatchAuthExpiredError(err)) {
+        markAuthExpired();
+      } else {
+        onNotify('error', err?.message || 'Lỗi khởi chạy chiến dịch tự động.');
+      }
     } finally {
       setIsLaunching(false);
     }
@@ -551,9 +622,14 @@ export const BatchAutomationModule: React.FC<BatchAutomationModuleProps> = ({
       onNotify('error', 'Chưa cấu hình URL Google Apps Script Web App v4.0.');
       return;
     }
+    const effectiveToken = (await getAccessToken()) || '';
+    if (!effectiveToken) {
+      markAuthExpired();
+      return;
+    }
     setIsDashBusy(true);
     try {
-      const res = await callBatchAppsScript(token, globalAppsScriptUrl, action, {
+      const res = await callBatchAppsScript(effectiveToken, globalAppsScriptUrl, action, {
         spreadsheetId: activeSpreadsheetId,
         campaignId: snapshot.campaign.campaignId,
         maxItemsPerTick: 3,
@@ -568,21 +644,30 @@ export const BatchAutomationModule: React.FC<BatchAutomationModuleProps> = ({
       }
       await refreshDashboard(activeSpreadsheetId);
     } catch (err: any) {
-      onNotify('error', err?.message || 'Lỗi gửi lệnh điều khiển tới Apps Script.');
+      if (isBatchAuthExpiredError(err)) {
+        markAuthExpired();
+      } else {
+        onNotify('error', err?.message || 'Lỗi gửi lệnh điều khiển tới Apps Script.');
+      }
       setIsDashBusy(false);
     }
   };
 
-  // Light polling while dashboard displays a running campaign
+  // Light polling while dashboard displays a running campaign (stops automatically on expired OAuth token)
   useEffect(() => {
-    if (viewMode !== 'dashboard' || !activeSpreadsheetId || snapshot?.campaign?.status !== 'running') {
+    if (
+      viewMode !== 'dashboard' ||
+      !activeSpreadsheetId ||
+      snapshot?.campaign?.status !== 'running' ||
+      authExpired
+    ) {
       return;
     }
     const timer = window.setInterval(() => {
       refreshDashboard(activeSpreadsheetId);
     }, 15000);
     return () => window.clearInterval(timer);
-  }, [viewMode, activeSpreadsheetId, snapshot?.campaign?.status, refreshDashboard]);
+  }, [viewMode, activeSpreadsheetId, snapshot?.campaign?.status, authExpired, refreshDashboard]);
 
   const handleNextStep = async () => {
     if (step === 1) {
@@ -715,6 +800,9 @@ export const BatchAutomationModule: React.FC<BatchAutomationModuleProps> = ({
         <BatchExecutionDashboard
           snapshot={snapshot}
           isBusy={isDashBusy}
+          authExpired={authExpired}
+          isReauthing={isReauthing}
+          onReauth={handleReauth}
           onRefresh={() => refreshDashboard(activeSpreadsheetId)}
           onAction={handleDashboardAction}
           onBackToWizard={() => setViewMode('wizard')}

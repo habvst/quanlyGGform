@@ -422,51 +422,107 @@ function dateLocalToEpochDay(dateLocal: string): number {
   return Math.round(d.getTime() / DAY_MS);
 }
 
+function parseSingleDateToken(tok: string): string | null {
+  const s = tok.trim();
+  let y = 0;
+  let m = 0;
+  let d = 0;
+  const iso = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  const vn = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  if (iso) {
+    y = Number(iso[1]);
+    m = Number(iso[2]);
+    d = Number(iso[3]);
+  } else if (vn) {
+    d = Number(vn[1]);
+    m = Number(vn[2]);
+    y = Number(vn[3]);
+  } else {
+    return null;
+  }
+
+  if (m < 1 || m > 12 || d < 1 || d > 31 || y < 2000 || y > 2100) return null;
+  const check = new Date(Date.UTC(y, m - 1, d));
+  if (
+    check.getUTCFullYear() !== y ||
+    check.getUTCMonth() !== m - 1 ||
+    check.getUTCDate() !== d
+  ) {
+    return null;
+  }
+  return `${y}-${pad2(m)}-${pad2(d)}`;
+}
+
 /**
- * Parses a pasted list of excluded dates (supports YYYY-MM-DD and DD/MM/YYYY).
- * Validates real calendar dates and returns sorted unique YYYY-MM-DD values.
+ * Expands an inclusive [startDateLocal, endDateLocal] range into sorted YYYY-MM-DD dates.
+ * Caps a single range expansion at 366 days to guard against accidental huge typos.
+ */
+export function expandExcludedDateRange(
+  startDateLocal: string,
+  endDateLocal: string
+): { dates: string[]; error?: string } {
+  const start = parseSingleDateToken(startDateLocal);
+  if (!start) return { dates: [], error: 'Ngày bắt đầu không hợp lệ.' };
+  if (!endDateLocal || !endDateLocal.trim()) return { dates: [start] };
+
+  const end = parseSingleDateToken(endDateLocal);
+  if (!end) return { dates: [], error: 'Ngày kết thúc không hợp lệ.' };
+  const sDay = dateLocalToEpochDay(start);
+  const eDay = dateLocalToEpochDay(end);
+  if (eDay < sDay) {
+    return { dates: [], error: 'Ngày kết thúc chuỗi loại trừ phải ≥ ngày bắt đầu.' };
+  }
+  const span = eDay - sDay + 1;
+  if (span > 366) {
+    return { dates: [], error: 'Mỗi chuỗi ngày loại trừ tối đa 366 ngày.' };
+  }
+
+  const out: string[] = [];
+  for (let i = 0; i < span; i++) {
+    out.push(addDaysToDateLocal(start, i));
+  }
+  return { dates: out };
+}
+
+/**
+ * Parses a pasted list of excluded dates and/or consecutive date ranges.
+ * Supports YYYY-MM-DD and DD/MM/YYYY, plus range separators: '-', '–', '—', '->', '..', 'đến', 'to'.
+ * Examples:
+ *   "01/01/2027, 01/02/2027 - 07/02/2027, 2027-04-30..2027-05-01"
  */
 export function parseExcludedDateList(raw: string): { valid: string[]; invalid: string[] } {
-  const tokens = String(raw || '')
-    .split(/[\s,;]+/)
+  const segments = String(raw || '')
+    .split(/[,;\n\r]+/)
     .map((t) => t.trim())
     .filter(Boolean);
   const validSet = new Set<string>();
   const invalid: string[] = [];
 
-  for (const tok of tokens) {
-    let y = 0;
-    let m = 0;
-    let d = 0;
-    const iso = tok.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
-    const vn = tok.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
-    if (iso) {
-      y = Number(iso[1]);
-      m = Number(iso[2]);
-      d = Number(iso[3]);
-    } else if (vn) {
-      d = Number(vn[1]);
-      m = Number(vn[2]);
-      y = Number(vn[3]);
-    } else {
-      invalid.push(tok);
+  const RANGE_RE =
+    /^(\d{1,2}\/\d{1,2}\/\d{4}|\d{4}-\d{1,2}-\d{1,2})\s*(?:->|→|\.\.|đến|den|to|[–—]|\s-\s|-)\s*(\d{1,2}\/\d{1,2}\/\d{4}|\d{4}-\d{1,2}-\d{1,2})$/i;
+
+  for (const seg of segments) {
+    const rangeMatch = seg.match(RANGE_RE);
+    if (rangeMatch) {
+      const { dates, error } = expandExcludedDateRange(rangeMatch[1], rangeMatch[2]);
+      if (error || dates.length === 0) {
+        invalid.push(seg);
+      } else {
+        for (const d of dates) validSet.add(d);
+      }
       continue;
     }
 
-    if (m < 1 || m > 12 || d < 1 || d > 31 || y < 2000 || y > 2100) {
-      invalid.push(tok);
-      continue;
+    // Also allow space-separated single dates inside a segment
+    const subTokens = seg.split(/\s+/).filter(Boolean);
+    for (const tok of subTokens) {
+      const parsed = parseSingleDateToken(tok);
+      if (parsed) {
+        validSet.add(parsed);
+      } else {
+        invalid.push(tok);
+      }
     }
-    const check = new Date(Date.UTC(y, m - 1, d));
-    if (
-      check.getUTCFullYear() !== y ||
-      check.getUTCMonth() !== m - 1 ||
-      check.getUTCDate() !== d
-    ) {
-      invalid.push(tok);
-      continue;
-    }
-    validSet.add(`${y}-${pad2(m)}-${pad2(d)}`);
   }
 
   return {

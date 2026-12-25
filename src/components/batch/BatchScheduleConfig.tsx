@@ -31,6 +31,7 @@ import {
   BatchFormMetadata,
 } from '../../lib/batchAutomationTypes';
 import {
+  expandExcludedDateRange,
   generateInterleavedSchedule,
   getDefaultVnTodayDateLocal,
   isEvaluationTimeField,
@@ -71,6 +72,8 @@ export const BatchScheduleConfig: React.FC<BatchScheduleConfigProps> = ({
   const [showAllRows, setShowAllRows] = useState(false);
 
   const [singleExcludeDate, setSingleExcludeDate] = useState<string>('');
+  const [singleExcludeEndDate, setSingleExcludeEndDate] = useState<string>('');
+  const [excludeRangeError, setExcludeRangeError] = useState<string>('');
   const [bulkExcludeText, setBulkExcludeText] = useState<string>('');
   const [bulkErrorMsg, setBulkErrorMsg] = useState<string>('');
   const [showBulkInput, setShowBulkInput] = useState(false);
@@ -143,12 +146,26 @@ export const BatchScheduleConfig: React.FC<BatchScheduleConfigProps> = ({
     updateScheduleParam({ excludedWeekdays: next });
   };
 
+  const pendingExcludeRangePreview = useMemo(() => {
+    if (!singleExcludeDate) return null;
+    if (!singleExcludeEndDate) return { count: 1 };
+    const { dates, error } = expandExcludedDateRange(singleExcludeDate, singleExcludeEndDate);
+    if (error) return { count: 0, error };
+    return { count: dates.length };
+  }, [singleExcludeDate, singleExcludeEndDate]);
+
   const handleAddSingleExcludedDate = () => {
-    const val = singleExcludeDate.trim();
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(val)) return;
-    const next = Array.from(new Set([...excludedDates, val])).sort();
+    setExcludeRangeError('');
+    if (!singleExcludeDate) return;
+    const { dates, error } = expandExcludedDateRange(singleExcludeDate, singleExcludeEndDate);
+    if (error || dates.length === 0) {
+      setExcludeRangeError(error || 'Khoảng ngày loại trừ không hợp lệ.');
+      return;
+    }
+    const next = Array.from(new Set([...excludedDates, ...dates])).sort();
     updateScheduleParam({ excludedDates: next });
     setSingleExcludeDate('');
+    setSingleExcludeEndDate('');
   };
 
   const handleAddBulkExcludedDates = () => {
@@ -157,8 +174,8 @@ export const BatchScheduleConfig: React.FC<BatchScheduleConfigProps> = ({
     if (valid.length === 0) {
       setBulkErrorMsg(
         invalid.length > 0
-          ? `Không nhận diện được định dạng ngày: ${invalid.slice(0, 5).join(', ')}. Dùng DD/MM/YYYY hoặc YYYY-MM-DD.`
-          : 'Vui lòng nhập ít nhất 1 ngày cần loại trừ.'
+          ? `Không nhận diện được định dạng ngày/chuỗi ngày: ${invalid.slice(0, 5).join(', ')}. Dùng DD/MM/YYYY, YYYY-MM-DD hoặc "01/02/2027 - 07/02/2027".`
+          : 'Vui lòng nhập ít nhất 1 ngày hoặc chuỗi ngày cần loại trừ.'
       );
       return;
     }
@@ -553,34 +570,64 @@ export const BatchScheduleConfig: React.FC<BatchScheduleConfigProps> = ({
                   </div>
                 </div>
 
-                {/* Single Date Picker */}
-                <div className="flex flex-col sm:flex-row sm:items-center gap-2">
-                  <input
-                    type="date"
-                    value={singleExcludeDate}
-                    min={startDate}
-                    max={endDate}
-                    onChange={(e) => setSingleExcludeDate(e.target.value)}
-                    className="sm:w-52 min-h-[40px] px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs text-[#172B3A] focus:border-[#0F766E] outline-none"
-                  />
-                  <button
-                    type="button"
-                    onClick={handleAddSingleExcludedDate}
-                    disabled={!singleExcludeDate}
-                    className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-white hover:bg-red-50 disabled:opacity-40 text-red-700 border border-red-200 text-xs font-semibold cursor-pointer"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    Thêm ngày loại trừ
-                  </button>
-                  {excludedDates.length > 0 && (
+                {/* Single Date or Consecutive Range Picker */}
+                <div className="space-y-1.5">
+                  <p className="text-[11px] text-[#64748B]">
+                    Chọn 1 ngày hoặc chọn <strong>Từ ngày – Đến ngày</strong> để thêm cả chuỗi ngày nghỉ liên tiếp:
+                  </p>
+                  <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2">
+                    <input
+                      type="date"
+                      aria-label="Từ ngày loại trừ"
+                      value={singleExcludeDate}
+                      min={startDate}
+                      max={endDate}
+                      onChange={(e) => {
+                        setSingleExcludeDate(e.target.value);
+                        setExcludeRangeError('');
+                      }}
+                      className="sm:w-44 min-h-[40px] px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs text-[#172B3A] focus:border-[#0F766E] outline-none"
+                    />
+                    <span className="text-xs text-[#64748B] font-medium text-center sm:text-left">–</span>
+                    <input
+                      type="date"
+                      aria-label="Đến ngày loại trừ (tùy chọn)"
+                      value={singleExcludeEndDate}
+                      min={singleExcludeDate || startDate}
+                      max={endDate}
+                      onChange={(e) => {
+                        setSingleExcludeEndDate(e.target.value);
+                        setExcludeRangeError('');
+                      }}
+                      title="Để trống nếu chỉ loại trừ 1 ngày"
+                      className="sm:w-44 min-h-[40px] px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs text-[#172B3A] focus:border-[#0F766E] outline-none"
+                    />
                     <button
                       type="button"
-                      onClick={() => updateScheduleParam({ excludedDates: [] })}
-                      className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-[#64748B] hover:text-red-600 text-xs font-semibold cursor-pointer"
+                      onClick={handleAddSingleExcludedDate}
+                      disabled={!singleExcludeDate || Boolean(pendingExcludeRangePreview?.error)}
+                      className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-white hover:bg-red-50 disabled:opacity-40 text-red-700 border border-red-200 text-xs font-semibold cursor-pointer"
                     >
-                      <Trash2 className="h-3.5 w-3.5" />
-                      Xóa hết ({excludedDates.length})
+                      <Plus className="h-3.5 w-3.5" />
+                      {pendingExcludeRangePreview && pendingExcludeRangePreview.count > 1
+                        ? `Thêm ${pendingExcludeRangePreview.count} ngày liên tiếp`
+                        : 'Thêm ngày loại trừ'}
                     </button>
+                    {excludedDates.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => updateScheduleParam({ excludedDates: [] })}
+                        className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-[#64748B] hover:text-red-600 text-xs font-semibold cursor-pointer"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        Xóa hết ({excludedDates.length})
+                      </button>
+                    )}
+                  </div>
+                  {(excludeRangeError || pendingExcludeRangePreview?.error) && (
+                    <p className="text-[11px] text-red-600 font-medium">
+                      {excludeRangeError || pendingExcludeRangePreview?.error}
+                    </p>
                   )}
                 </div>
 
@@ -591,7 +638,7 @@ export const BatchScheduleConfig: React.FC<BatchScheduleConfigProps> = ({
                       rows={3}
                       value={bulkExcludeText}
                       onChange={(e) => setBulkExcludeText(e.target.value)}
-                      placeholder="Nhập các ngày cách nhau bằng dấu phẩy hoặc xuống dòng. VD: 01/01/2027, 10/02/2027, 2027-02-11"
+                      placeholder="Hỗ trợ ngày lẻ & chuỗi ngày liên tiếp (cách nhau bằng dấu phẩy hoặc xuống dòng). VD: 01/01/2027, 01/02/2027 - 07/02/2027, 2027-04-30..2027-05-01"
                       className="w-full px-3 py-2 rounded-lg border border-slate-200 text-xs font-mono text-[#172B3A] focus:border-[#0F766E] outline-none"
                     />
                     {bulkErrorMsg && (
@@ -609,7 +656,7 @@ export const BatchScheduleConfig: React.FC<BatchScheduleConfigProps> = ({
 
                 {/* Excluded Date Chips */}
                 {excludedDates.length > 0 && (
-                  <div className="flex flex-wrap gap-1.5">
+                  <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto pr-1">
                     {excludedDates.map((d) => (
                       <span
                         key={d}

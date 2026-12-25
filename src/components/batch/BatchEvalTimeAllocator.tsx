@@ -30,6 +30,7 @@ import {
   BatchSharedField,
 } from '../../lib/batchAutomationTypes';
 import {
+  expandExcludedDateRange,
   generateEvaluationTimeAllocation,
   getDefaultVnTodayDateLocal,
   parseExcludedDateList,
@@ -79,6 +80,8 @@ export const BatchEvalTimeAllocator: React.FC<BatchEvalTimeAllocatorProps> = ({
   const [showAllRows, setShowAllRows] = useState(false);
 
   const [singleExcludeDate, setSingleExcludeDate] = useState('');
+  const [singleExcludeEndDate, setSingleExcludeEndDate] = useState('');
+  const [excludeRangeError, setExcludeRangeError] = useState('');
   const [showBulkInput, setShowBulkInput] = useState(false);
   const [bulkText, setBulkText] = useState('');
   const [bulkMsg, setBulkMsg] = useState('');
@@ -154,11 +157,26 @@ export const BatchEvalTimeAllocator: React.FC<BatchEvalTimeAllocatorProps> = ({
     patchCfg({ excludedWeekdays: next });
   };
 
+  const pendingRangePreview = useMemo(() => {
+    if (!singleExcludeDate) return null;
+    if (!singleExcludeEndDate) return { count: 1 };
+    const { dates, error } = expandExcludedDateRange(singleExcludeDate, singleExcludeEndDate);
+    if (error) return { count: 0, error };
+    return { count: dates.length };
+  }, [singleExcludeDate, singleExcludeEndDate]);
+
   const handleAddSingleDate = () => {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(singleExcludeDate)) return;
-    const next = Array.from(new Set([...cfg.excludedDates, singleExcludeDate])).sort();
+    setExcludeRangeError('');
+    if (!singleExcludeDate) return;
+    const { dates, error } = expandExcludedDateRange(singleExcludeDate, singleExcludeEndDate);
+    if (error || dates.length === 0) {
+      setExcludeRangeError(error || 'Khoảng ngày loại trừ không hợp lệ.');
+      return;
+    }
+    const next = Array.from(new Set([...cfg.excludedDates, ...dates])).sort();
     patchCfg({ excludedDates: next });
     setSingleExcludeDate('');
+    setSingleExcludeEndDate('');
   };
 
   const handleAddBulkDates = () => {
@@ -167,8 +185,8 @@ export const BatchEvalTimeAllocator: React.FC<BatchEvalTimeAllocatorProps> = ({
     if (valid.length === 0) {
       setBulkMsg(
         invalid.length > 0
-          ? `Không nhận diện được ngày: ${invalid.slice(0, 5).join(', ')}. Hỗ trợ DD/MM/YYYY hoặc YYYY-MM-DD.`
-          : 'Vui lòng nhập ít nhất 1 ngày.'
+          ? `Không nhận diện được ngày/chuỗi ngày: ${invalid.slice(0, 5).join(', ')}. Hỗ trợ DD/MM/YYYY, YYYY-MM-DD hoặc chuỗi "01/02/2027 - 07/02/2027".`
+          : 'Vui lòng nhập ít nhất 1 ngày hoặc chuỗi ngày.'
       );
       return;
     }
@@ -428,33 +446,63 @@ export const BatchEvalTimeAllocator: React.FC<BatchEvalTimeAllocatorProps> = ({
                 })}
               </div>
 
-              <div className="flex flex-col sm:flex-row sm:items-center gap-2">
-                <input
-                  type="date"
-                  value={singleExcludeDate}
-                  min={cfg.startDate}
-                  max={cfg.endDate}
-                  onChange={(e) => setSingleExcludeDate(e.target.value)}
-                  className="sm:w-52 min-h-[38px] px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs text-[#172B3A]"
-                />
-                <button
-                  type="button"
-                  onClick={handleAddSingleDate}
-                  disabled={!singleExcludeDate}
-                  className="min-h-[38px] inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-white hover:bg-red-50 disabled:opacity-40 text-red-700 border border-red-200 text-xs font-semibold cursor-pointer"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  Thêm ngày loại trừ
-                </button>
-                {cfg.excludedDates.length > 0 && (
+              <div className="space-y-1.5">
+                <p className="text-[11px] text-[#64748B]">
+                  Chọn 1 ngày hoặc chọn <strong>Từ ngày – Đến ngày</strong> để thêm cả chuỗi ngày nghỉ liên tiếp:
+                </p>
+                <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2">
+                  <input
+                    type="date"
+                    aria-label="Từ ngày loại trừ"
+                    value={singleExcludeDate}
+                    min={cfg.startDate}
+                    max={cfg.endDate}
+                    onChange={(e) => {
+                      setSingleExcludeDate(e.target.value);
+                      setExcludeRangeError('');
+                    }}
+                    className="sm:w-44 min-h-[38px] px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs text-[#172B3A]"
+                  />
+                  <span className="text-xs text-[#64748B] font-medium text-center sm:text-left">–</span>
+                  <input
+                    type="date"
+                    aria-label="Đến ngày loại trừ (tùy chọn)"
+                    value={singleExcludeEndDate}
+                    min={singleExcludeDate || cfg.startDate}
+                    max={cfg.endDate}
+                    onChange={(e) => {
+                      setSingleExcludeEndDate(e.target.value);
+                      setExcludeRangeError('');
+                    }}
+                    className="sm:w-44 min-h-[38px] px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs text-[#172B3A]"
+                    title="Để trống nếu chỉ loại trừ 1 ngày"
+                  />
                   <button
                     type="button"
-                    onClick={() => patchCfg({ excludedDates: [] })}
-                    className="min-h-[38px] inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-[#64748B] hover:text-red-600 cursor-pointer"
+                    onClick={handleAddSingleDate}
+                    disabled={!singleExcludeDate || Boolean(pendingRangePreview?.error)}
+                    className="min-h-[38px] inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-white hover:bg-red-50 disabled:opacity-40 text-red-700 border border-red-200 text-xs font-semibold cursor-pointer"
                   >
-                    <Trash2 className="h-3.5 w-3.5" />
-                    Xóa hết ({cfg.excludedDates.length})
+                    <Plus className="h-3.5 w-3.5" />
+                    {pendingRangePreview && pendingRangePreview.count > 1
+                      ? `Thêm ${pendingRangePreview.count} ngày liên tiếp`
+                      : 'Thêm ngày loại trừ'}
                   </button>
+                  {cfg.excludedDates.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => patchCfg({ excludedDates: [] })}
+                      className="min-h-[38px] inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-[#64748B] hover:text-red-600 cursor-pointer"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      Xóa hết ({cfg.excludedDates.length})
+                    </button>
+                  )}
+                </div>
+                {(excludeRangeError || pendingRangePreview?.error) && (
+                  <p className="text-[11px] text-red-600 font-medium">
+                    {excludeRangeError || pendingRangePreview?.error}
+                  </p>
                 )}
               </div>
 
@@ -464,7 +512,7 @@ export const BatchEvalTimeAllocator: React.FC<BatchEvalTimeAllocatorProps> = ({
                     rows={3}
                     value={bulkText}
                     onChange={(e) => setBulkText(e.target.value)}
-                    placeholder="VD: 01/01/2027, 10/02/2027, 2027-02-11"
+                    placeholder="Hỗ trợ ngày lẻ & chuỗi ngày liên tiếp (cách nhau bằng dấu phẩy hoặc xuống dòng). VD: 01/01/2027, 01/02/2027 - 07/02/2027, 2027-04-30..2027-05-01"
                     className="w-full px-3 py-2 rounded-lg border border-slate-200 text-xs font-mono text-[#172B3A]"
                   />
                   {bulkMsg && <p className="text-[11px] text-amber-700 font-medium">{bulkMsg}</p>}
@@ -479,7 +527,7 @@ export const BatchEvalTimeAllocator: React.FC<BatchEvalTimeAllocatorProps> = ({
               )}
 
               {cfg.excludedDates.length > 0 && (
-                <div className="flex flex-wrap gap-1.5">
+                <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto pr-1">
                   {cfg.excludedDates.map((d) => (
                     <span
                       key={d}

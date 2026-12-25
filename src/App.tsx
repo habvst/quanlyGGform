@@ -475,6 +475,16 @@ export default function App() {
     }
   };
 
+  const handleRefreshGoogleToken = async (): Promise<string | null> => {
+    const res = await googleSignIn();
+    if (!res) return null;
+    setUser(res.user);
+    setToken(res.accessToken);
+    setNeedsAuth(false);
+    setAuthErrorMessage(null);
+    return res.accessToken;
+  };
+
   const handleLogout = async () => {
     await logout();
     setIsFolderLoaded(false);
@@ -2877,6 +2887,7 @@ export default function App() {
                         globalAppsScriptUrl={globalAppsScriptUrl}
                         onNotify={showToast}
                         onOpenAppsScriptGuide={() => setActiveTab('guide')}
+                        onReauthGoogle={handleRefreshGoogleToken}
                       />
                     </Suspense>
                   </ErrorBoundary>
