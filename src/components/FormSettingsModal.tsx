@@ -855,7 +855,7 @@ export default function FormSettingsModal({
                 </button>
               </div>
               <p className="text-xs text-[#64748B] leading-relaxed pl-7">
-                Khai báo danh sách email hoặc tên miền hợp lệ (ngăn cách bởi dấu phẩy) phục vụ kiểm duyệt phản hồi.
+                Khai báo danh sách email hoặc tên miền hợp lệ (ngăn cách bởi dấu phẩy) phục vụ kiểm duyệt phản hồi. Tài khoản chủ sở hữu tạo Google Form và các lượt gửi tự động từ Batch Automation luôn được tự động cho phép (cần cập nhật Apps Script v4.0).
               </p>
 
               {enableEmailWhitelist && (

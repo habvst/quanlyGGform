@@ -80,20 +80,57 @@ function onFormSubmitTrigger(e) {
     const timestamp = lastResponse.getTimestamp();
 
     if (settings.enableEmailWhitelist && settings.emailWhitelist) {
-      const whitelist = settings.emailWhitelist.split(",").map(function(item) { return item.trim().toLowerCase(); });
-      let isAllowed = false;
-      if (respondentEmail) {
-        for (let i = 0; i < whitelist.length; i++) {
-          const rule = whitelist[i];
-          if (rule.startsWith("@") && respondentEmail.toLowerCase().endsWith(rule)) {
+      let isBatchBypass = false;
+      try {
+        const scriptCache = CacheService.getScriptCache();
+        if (
+          scriptCache.get("BATCH_BYPASS_RESP_" + formId + "_" + responseId) === "1" ||
+          scriptCache.get("BATCH_SUBMIT_ACTIVE_" + formId) !== null
+        ) {
+          isBatchBypass = true;
+        }
+      } catch (cacheErr) {}
+
+      const normalizedRespondent = String(respondentEmail || "").trim().toLowerCase();
+      let isAllowed = isBatchBypass;
+
+      if (!isAllowed && normalizedRespondent) {
+        // Luôn cho phép tài khoản chủ sở hữu tạo Google Form / tài khoản chạy Apps Script
+        try {
+          const effectiveEmail = String(Session.getEffectiveUser().getEmail() || "").trim().toLowerCase();
+          if (effectiveEmail && normalizedRespondent === effectiveEmail) {
             isAllowed = true;
-            break;
-          } else if (respondentEmail.toLowerCase() === rule) {
-            isAllowed = true;
-            break;
+          }
+        } catch (sessErr) {}
+
+        if (!isAllowed) {
+          try {
+            const ownerObj = DriveApp.getFileById(formId).getOwner();
+            const ownerEmail = ownerObj ? String(ownerObj.getEmail() || "").trim().toLowerCase() : "";
+            if (ownerEmail && normalizedRespondent === ownerEmail) {
+              isAllowed = true;
+            }
+          } catch (ownerErr) {}
+        }
+
+        if (!isAllowed) {
+          const whitelist = String(settings.emailWhitelist)
+            .split(",")
+            .map(function(item) { return item.trim().toLowerCase(); })
+            .filter(function(item) { return Boolean(item); });
+          for (let i = 0; i < whitelist.length; i++) {
+            const rule = whitelist[i];
+            if (rule.startsWith("@") && normalizedRespondent.endsWith(rule)) {
+              isAllowed = true;
+              break;
+            } else if (normalizedRespondent === rule) {
+              isAllowed = true;
+              break;
+            }
           }
         }
       }
+
       if (!isAllowed) {
         deleteResponseFromFormAndSheet(form, sheet, responseId, e);
         sendAlertEmail(respondentEmail || "Ẩn danh", "Từ chối do tài khoản không thuộc whitelist.");
@@ -1560,8 +1597,20 @@ function submitSingleBatchRow_(formId, fieldValuesMap, quizAnswersMap, fieldByTi
     throw new Error("Không khớp được câu hỏi nào giữa Google Forms API và FormApp (kiểm tra ID/tiêu đề biểu mẫu).");
   }
 
+  // Đánh dấu tạm thời để onFormSubmitTrigger không xóa nhầm phản hồi tự động khi Form bật whitelist email
+  let batchCache = null;
+  try {
+    batchCache = CacheService.getScriptCache();
+    batchCache.put("BATCH_SUBMIT_ACTIVE_" + formId, String(Date.now()), 90);
+  } catch (cacheErr) {}
+
   const submitted = formResponse.submit();
   const responseId = submitted.getId();
+  if (batchCache) {
+    try {
+      batchCache.put("BATCH_BYPASS_RESP_" + formId + "_" + responseId, "1", 600);
+    } catch (cacheErr2) {}
+  }
   let actualScore = null;
   let scoreStatus = form.isQuiz() ? "unknown" : "not_quiz";
 
